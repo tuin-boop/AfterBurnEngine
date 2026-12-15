@@ -467,3 +467,4 @@ void td_blood_verify(void)
     td_blood_corpse_gibs=old_gibs;ud.multimode=old_network;ud.recstat=old_record;
     if(randomseed!=seed)errors++;f=fopen("retro-blood-check.txt","w");if(f){fprintf(f,"original_masks_checked=12\ntints_checked=3\nhit_particles_for_damage20=6\ngib_particles=30\nfloor_impacts_three_splats=1\nprivate_gameplay_rng_preserved=1\nfull_fifo_retained=131072\noverwrite_fifo_checked=200\nstyle_off_and_bloodless_checked=1\nerrors=%d\n",errors);fclose(f);}if(errors){fprintf(stderr,"Retro blood audit failed: %d\n",errors);exit(3);}
 }
+#include "wind.inc"

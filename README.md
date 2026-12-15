@@ -19,6 +19,8 @@ The game project and executable are still named **TuinDuke Enhanced**.
   GPU bloom and presentation, with original CPU rendering and fallback paths.
 - **F** toggles a warm flashlight with a bright center, soft spill and distance
   falloff. It follows mouse look and keeps the original texture detail.
+- Optional outdoor wind visuals: sparse drifting dust and fluttering paper,
+  gentle gusts, native world clipping and an F10 toggle. No added wind sound.
 - Optional voxel replacements, original DEF mappings and checksum-matched
   maphacks. Models clip against foreground and solid level geometry.
 - **autoload/** voxel packs: drop in the original ZIP or extracted folder.
@@ -97,6 +99,7 @@ Pack assets remain unchanged and later starts reuse the import cache.
 
 See [autoload instructions](docs/AUTOLOAD.txt), [voxel integration](docs/VOXELS.md),
 [flashlight](docs/FLASHLIGHT.md), [console](docs/CONSOLE.md),
+[outdoor wind](docs/OUTDOOR-WIND.md),
 [artwork and HUD](docs/STEAM-ART-AND-VIDEO.md), and
 [blood styles](docs/RETRO-BLOOD.md).
 

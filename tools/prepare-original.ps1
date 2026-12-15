@@ -450,7 +450,7 @@ $spawnReturn = $spawnCode.LastIndexOf('    return i;')
 if($spawnReturn -lt 0){throw 'Original spawn return not found.'}
 $spawnCode = $spawnCode.Insert($spawnReturn,"    if(j>=0){td_explosion_spawn(i);td_blood_explosion(i,j);}`r`n")
 $game = $game.Substring(0,$spawnStart)+$spawnCode+$game.Substring($spawnEnd)
-$game=$game.Replace('drawmasks();','td_blood_render(); td_profile_scope(5,1);drawmasks();td_profile_scope(5,0);')
+$game=$game.Replace('drawmasks();','td_blood_render(); td_wind_render(); td_profile_scope(5,1);drawmasks();td_profile_scope(5,0);')
 $game=$game.Replace('    updateinterpolations();', '    updateinterpolations(); td_monster_motion_tick();')
 $motionHook="        sect = s->sectnum;`r`n        t1 = T2;t3 = T4;t4 = T5;"
 if(-not $game.Contains($motionHook)){throw 'Monster presentation interpolation hook missing'}

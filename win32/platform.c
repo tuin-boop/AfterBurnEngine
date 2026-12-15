@@ -218,7 +218,9 @@ void td_frame_begin(void){
     if(td_verifying&&td_verification_ready&&getenv("TUINDUKE_WALK_AUDIT")){static int done;if(!done){done=1;td_verify_monster_walk();}}
     if(td_verifying&&td_verification_ready&&getenv("TUINDUKE_BLOOD_AUDIT")){static int done;if(!done){done=1;td_blood_verify();}}
     if(td_verifying&&td_verification_ready)td_blood_camera_verify(td_framecount);
-    td_blood_combat_verify();td_watch_stage="blood simulation";td_blood_tick();td_watch_stage="security feeds";td_security_update();td_watch_stage="world rendering";
+    td_blood_combat_verify();td_watch_stage="blood simulation";td_blood_tick();td_wind_tick();
+    if(td_verifying&&td_verification_ready&&getenv("TUINDUKE_WIND_AUDIT")){static int done;if(!done){done=1;td_wind_verify();}}
+    td_watch_stage="security feeds";td_security_update();td_watch_stage="world rendering";
     if(td_verifying&&td_verification_ready&&getenv("TUINDUKE_TEST_LEDGE_SWEEP")){
         static int original=-1;int bits=(unsigned char)picsiz[815];
         if(original<0){original=bits;printf("Ledge tile 815 initially: %d,%d bits=%u\n",tilesizx[815],tilesizy[815],bits);}
@@ -709,6 +711,7 @@ void td_present(void)
         td_voxels_report();
         td_security_report();
         td_blood_report();
+        td_wind_report();
         {int section;for(section=0;section<9;section++)printf("Render section %d: calls=%lu ms_per_frame=%.4f\n",section,td_scope_count[section],(double)td_scope_elapsed[section]*1000.0/td_frequency.QuadPart/max(1L,td_profile_frames));}
         printf("Slope lookup bounds: min=%ld max=%ld formerly_outside_2048=%ld\n",td_slope_min,td_slope_max,td_slope_old_overflows);
         f=fopen("playable-smoke.txt","w");if(f){fprintf(f,"Presented %d original engine frames; mode %ld x %ld; player mode %ld\n",td_framecount,xres,yres,(long)ps[0].gm);
