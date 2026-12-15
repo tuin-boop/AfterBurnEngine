@@ -1,0 +1,369 @@
+#version 430
+#extension GL_ARB_gpu_shader_fp64 : require
+#extension GL_ARB_gpu_shader_int64 : require
+// Indexed Build opaque commands. Integer texture stepping and Duke palette math.
+layout(local_size_x=64) in;
+struct Cmd {uvec4 a;uvec4 b;uvec4 c;uvec4 d;uvec4 e;uvec4 f;dvec4 p0;dvec4 p1;dvec4 p2;};
+layout(std430,binding=0) readonly buffer Commands {Cmd cmds[];};
+layout(std430,binding=1) readonly buffer Textures {uint textures[];};
+layout(std430,binding=2) buffer Light {double lightRGB[];};
+layout(std430,binding=3) buffer Ownership {uint owner[];};
+layout(std430,binding=4) readonly buffer Palettes {uint palettes[];};
+layout(std430,binding=5) buffer Output {uint pixels[];};
+layout(std430,binding=6) buffer Raw {uint rawPixels[];};
+layout(std430,binding=7) buffer Field {uint field[];};
+layout(std430,binding=8) readonly buffer BakedLevel {uint bakedLevel[];};
+uniform int fieldMode,lightCount,tailLight;
+#ifdef WORLD_PHASE
+#define phase WORLD_PHASE
+#else
+uniform int phase;
+#endif
+uniform int commandCount,pixelCount,dispatchWidth,lookupCount,colored,bleed,oldBleed,referenceLighting;
+uint texByte(uint p){return (textures[p>>2]>>((p&3u)*8u))&255u;}
+uint palByte(uint p){return (palettes[p>>2]>>((p&3u)*8u))&255u;}
+void rawStoreByte(uint p,uint value){uint shift=(p&3u)*8u;rawPixels[p>>2]=(rawPixels[p>>2]&~(255u<<shift))|(value<<shift);}
+uint rawByte(uint p){return (rawPixels[p>>2]>>((p&3u)*8u))&255u;}
+// Correct the implementation's approximate FP64 divide before integer palette
+// quantization. One ulp at a half-step can otherwise select a different row.
+double paletteDivide(double numerator,double denominator){
+ precise double q=numerator/denominator;
+ precise double remainder=fma(-q,denominator,numerator);
+ precise double corrected=q+remainder/denominator;return corrected;
+}
+// The original 128-unit XY / 2048-unit Z irradiance grid, projected at
+// the same eight-pixel spans. No lighting resolution or source count changes.
+const uint NODE_CAP=131072u,HASH_BASE=16u,COMPACT_BASE=393232u,REQUEST_BASE=524304u,OWNER_BASE=2621456u;
+const uint SAMPLE_BASE=3670032u,SAMPLE_CAP=262144u,EXACT_BASE=4194320u,EXACT_CAP=131072u;
+int planeY(Cmd c,uint offset,uint length){return c.c.z==4u?int(c.f.z+offset+(length-1u)/2u):int(c.f.z);}
+ivec4 sampleKey(uint sampleId){
+ Cmd c=cmds[field[OWNER_BASE+sampleId]];uint offset=(sampleId-c.e.x)*8u,length=min(8u,c.a.y-offset);
+ if(c.c.z==4u)return ivec4(int(c.f.y)&~7,planeY(c,offset,length)&~3,int(c.e.z),int(c.f.x));
+ if(c.c.z==0u)return ivec4((int(c.f.y)-int(offset)-int(length/2u))&~7,int(c.f.z)&~3,int(c.e.z),int(c.f.x));
+ return ivec4(int(c.f.y)>>2,int(c.f.z)+int(offset)+int(length/2u),int(c.e.z),int(c.e.w)+2);
+}
+uint sampleHash(ivec4 k){uint h=uint(k.x)*73856093u^uint(k.y)*19349663u^uint(k.z)*83492791u^uint(k.w)*2654435761u;h^=h>>16;h*=0x7feb352du;h^=h>>15;return h==0u?1u:h;}
+uint canonicalSample(uint id){
+ ivec4 key=sampleKey(id);uint h=sampleHash(key),slot=h&(SAMPLE_CAP-1u);
+ for(uint probe=0u;probe<32u;probe++,slot=(slot+1u)&(SAMPLE_CAP-1u)){
+  uint a=SAMPLE_BASE+slot*2u;if(field[a]==h){uint n=field[a+1u];return all(equal(key,sampleKey(n)))?n:id;}if(field[a]==0u)break;
+ }return id;
+}
+struct Query {ivec4 key;dvec3 normal;double weight;bool valid;};
+struct Quad {ivec4 low;ivec2 high;dvec3 normal;dvec3 position;double fx;double fy;bool valid;bool wall;};
+Quad projectQuad(uint sampleId,uint side){
+ Cmd c=cmds[field[OWNER_BASE+sampleId]];
+ uint offset=(sampleId-c.e.x)*8u,length=min(8u,c.a.y-offset);
+ precise dvec3 point,normal;precise double fx,fy;Quad q;q.valid=false;q.wall=false;
+ if(c.c.z==0u||c.c.z==4u){
+  int x=((int(c.f.y)-int(offset)-int(length/2u))&~7)+4,y=(planeY(c,offset,length)&~3)+int(side)*4;
+  if(c.c.z==4u)x=(int(c.f.y)&~7)+4;
+  if(c.c.z==0u)y=c.f.x!=0u?min(y,int(lightRGB[3])-1):max(y,int(lightRGB[3])+1);
+  precise double dz=paletteDivide(double(y)-lightRGB[3],1.0LF)*lightRGB[6]*8192.0LF;
+  dz=paletteDivide(dz,lightRGB[4]);
+  precise double horizontal=paletteDivide(double(x)-lightRGB[5],lightRGB[5]);
+  horizontal=horizontal*(lightRGB[6]*65536.0LF);horizontal=paletteDivide(horizontal,65536.0LF);
+  precise double rx=lightRGB[7]-lightRGB[8]*horizontal,ry=lightRGB[8]+lightRGB[7]*horizontal;
+  precise double t;
+  if(c.c.z==4u){
+   if(c.p1.y==0.0LF)return q;precise double den=dz-c.p0.x*rx-c.p0.y*ry;if(abs(den)<0.000001LF)return q;
+   t=paletteDivide(c.p2.z+c.p0.x*(lightRGB[0]-c.p1.z)+c.p0.y*(lightRGB[1]-c.p1.w)-lightRGB[2],den);
+   normal=dvec3(c.p0.z,c.p0.w,c.p1.x);
+  }else{t=paletteDivide(c.p2.z-lightRGB[2],dz);normal=dvec3(0,0,c.f.x!=0u?1.0LF:-1.0LF);}
+  if(t<=0.0LF)return q;point=dvec3(lightRGB[0]+rx*t,lightRGB[1]+ry*t,c.p2.z+(c.f.x!=0u?16.0LF:-16.0LF));
+  precise double gx=floor(paletteDivide(point.x,128.0LF))*128.0LF,gy=floor(paletteDivide(point.y,128.0LF))*128.0LF;
+  fx=paletteDivide(point.x-gx,128.0LF);fy=paletteDivide(point.y-gy,128.0LF);
+  q.low=ivec4(int(gx),int(gy),0,int(c.e.z));
+ }else{
+  if(c.p1.y==0.0LF||side!=0u)return q;
+  precise double y=double(int(c.f.z)+int(offset)+int(length/2u));
+  precise double z=(y-lightRGB[3])*c.p0.z*lightRGB[6]*8192.0LF;
+  z=lightRGB[2]+paletteDivide(z,lightRGB[4]);
+  bool axis=abs(c.p2.x)>=abs(c.p2.y);precise double u=axis?c.p0.x:c.p0.y;
+  precise double u0=floor(paletteDivide(u,128.0LF))*128.0LF,gz=floor(paletteDivide(z,2048.0LF))*2048.0LF;
+  fx=paletteDivide(u-u0,128.0LF);fy=paletteDivide(z-gz,2048.0LF);
+  for(int edge=0;edge<2;edge++){
+   u=u0+double(edge)*128.0LF;precise double ratio=axis?paletteDivide(u-c.p1.z,c.p2.x):paletteDivide(u-c.p1.w,c.p2.y);ratio=clamp(ratio,0.0LF,1.0LF);
+   ivec2 xy=ivec2(int(c.p1.z+ratio*c.p2.x+c.p0.w*2.0LF),int(c.p1.w+ratio*c.p2.y+c.p1.x*2.0LF));
+   if(edge==0)q.low=ivec4(xy,int(gz),int(c.e.z));else q.high=xy;
+  }q.wall=true;
+  normal=dvec3(c.p0.w,c.p1.x,0);point=dvec3(c.p0.x,c.p0.y,z);
+ }
+ q.normal=normal;q.position=point;q.fx=fx;q.fy=fy;q.valid=true;return q;
+}
+Query quadNode(Quad quad,uint corner){
+ Query q;q.valid=false;q.weight=0.0LF;if(!quad.valid)return q;q.key=quad.low;
+ if(quad.wall){if((corner&1u)!=0u)q.key.xy=quad.high;if((corner&2u)!=0u)q.key.z+=2048;}
+ else{if((corner&1u)!=0u)q.key.x+=128;if((corner&2u)!=0u)q.key.y+=128;}
+ q.normal=quad.normal;q.weight=((corner&1u)!=0u?quad.fx:1.0LF-quad.fx)*((corner&2u)!=0u?quad.fy:1.0LF-quad.fy);q.valid=q.weight>=0.00001LF;return q;
+}
+Query queryNode(uint id){return quadNode(projectQuad(id/8u,(id&7u)/4u),id&3u);}
+uint nodeHash(Query q){
+ uint h=uint(q.key.x)*73856093u^uint(q.key.y)*19349663u^uint(q.key.z)*83492791u^uint(q.key.w)*2654435761u;
+ h^=uint(int(q.normal.x*65536.0LF))*2246822519u^uint(int(q.normal.y*65536.0LF))*3266489917u^uint(int(q.normal.z*65536.0LF));h^=h>>16;h*=0x7feb352du;h^=h>>15;return h==0u?1u:h;
+}
+uint findNode(Query q){
+ uint h=nodeHash(q),slot=h&(NODE_CAP-1u);
+ for(uint probe=0u;probe<32u;probe++,slot=(slot+1u)&(NODE_CAP-1u)){
+  uint a=HASH_BASE+slot*3u;if(field[a]==h)return field[a+2u];if(field[a]==0u)break;
+ }return NODE_CAP;
+}
+bool matchesNode(Query q,uint n){
+ if(n>=NODE_CAP)return false;uint a=REQUEST_BASE+n*16u;
+ return all(equal(q.key,ivec4(field[a],field[a+1u],field[a+2u],field[a+3u])))&&
+ int(q.normal.x*65536.0LF)==int(packDouble2x32(uvec2(field[a+4u],field[a+5u]))*65536.0LF)&&
+ int(q.normal.y*65536.0LF)==int(packDouble2x32(uvec2(field[a+6u],field[a+7u]))*65536.0LF)&&
+ int(q.normal.z*65536.0LF)==int(packDouble2x32(uvec2(field[a+8u],field[a+9u]))*65536.0LF);
+}
+void exactSample(Quad quad,uint destination,uint slope){
+ uint id=atomicAdd(field[2],1u);if(id>=EXACT_CAP){atomicOr(field[3],1u);return;}uint a=EXACT_BASE+id*20u;
+ for(uint j=0u;j<3u;j++){uvec2 v=unpackDouble2x32(quad.position[j]);field[a+j*2u]=v.x;field[a+j*2u+1u]=v.y;v=unpackDouble2x32(quad.normal[j]);field[a+8u+j*2u]=v.x;field[a+9u+j*2u]=v.y;}
+ uvec2 v=unpackDouble2x32(double(quad.low.w));field[a+14u]=v.x;field[a+15u]=v.y;field[a+16u]=destination;field[a+17u]=slope;
+}
+dvec3 interpolateField(uint sampleId,uint first,uint destination,out bool failed){
+ precise dvec3 rgb=dvec3(0);precise double weights=0.0LF;bool projected=false;failed=false;Quad quad=projectQuad(sampleId,first/4u);
+ for(uint corner=0u;corner<4u;corner++){
+  Query q=quadNode(quad,corner);if(!q.valid)continue;projected=true;uint n=findNode(q);
+  if(!matchesNode(q,n)){failed=true;continue;}uint a=REQUEST_BASE+n*16u;if(field[a+10u]==0u)continue;
+  weights+=q.weight;rgb+=dvec3(uintBitsToFloat(field[a+11u]),uintBitsToFloat(field[a+12u]),uintBitsToFloat(field[a+13u]))*q.weight;
+ }
+ if(weights>0.00001LF)rgb=dvec3(paletteDivide(rgb.x,weights),paletteDivide(rgb.y,weights),paletteDivide(rgb.z,weights));
+ else if(projected&&!failed){Cmd c=cmds[field[OWNER_BASE+sampleId]];exactSample(quad,destination,c.c.z==4u?(c.f.x!=0u?1u:2u):0u);}
+ return rgb;
+}
+#ifdef WORLD_AUDIT
+uniform int tracePixel;
+#define TRACE(n,v) if(p==uint(tracePixel))pixels[uint((pixelCount+3)/4)+uint(n)]=uint(v)
+#else
+#define TRACE(n,v)
+#endif
+const uint COLOR_SLOTS=65536u,COLOR_ROWS=32768u;
+uint materialColor(uint paletteOffset,int ambient,int lit,ivec3 q,int excess,int wash,uint texel){
+ uint a=palByte(paletteOffset+uint(ambient*256)+texel)*3u,b=palByte(paletteOffset+uint(lit*256)+texel)*3u;
+ ivec3 base=ivec3(palByte(a),palByte(a+1u),palByte(a+2u)),bright=ivec3(palByte(b),palByte(b+1u),palByte(b+2u));
+ ivec3 value=base+((bright-base)*q+3)/7;
+ value+=bright*excess*q/(32*7);
+ if(oldBleed==0&&any(notEqual(q,ivec3(7))))value-=base*(7-q)*min(excess*2,20)/(96*7);
+ if(wash!=0){int material=min(63,max(value.x,max(value.y,value.z)));value=(value*(15-wash)+(material*q*wash+3)/7+7)/15;}
+ value=clamp((value*31+31)/63,ivec3(0),ivec3(31));
+ return palByte(768u+uint((value.x<<10)|(value.y<<5)|value.z));
+}
+uint colorKey(int ambient,int lit,ivec3 q,int excess,int wash){return uint(ambient)|(uint(lit)<<6)|(uint(q.x)<<12)|(uint(q.y)<<15)|(uint(q.z)<<18)|(uint(excess)<<21)|(1u<<27)|(uint(wash)<<28);}
+uint colorHash(uint key,uint paletteOffset){uint h=key^(paletteOffset*2654435761u);h^=h>>16;h*=0x7feb352du;h^=h>>15;return h==0u?1u:h;}
+void registerColor(uint key,uint paletteOffset){
+ uint h=colorHash(key,paletteOffset),slot=h&(COLOR_SLOTS-1u);
+ for(uint probe=0u;probe<32u;probe++,slot=(slot+1u)&(COLOR_SLOTS-1u)){
+  uint a=HASH_BASE+slot*4u,old=field[a];if(old==h)return;if(old!=0u)continue;old=atomicCompSwap(field[a],0u,h);
+  if(old==0u){uint row=atomicAdd(field[0],1u);field[a+1u]=row;field[a+2u]=key;field[a+3u]=paletteOffset;if(row<COLOR_ROWS)field[COMPACT_BASE+row]=slot;return;}
+  if(old==h)return;
+ }
+}
+uint colorRow(uint key,uint paletteOffset){
+ uint h=colorHash(key,paletteOffset),slot=h&(COLOR_SLOTS-1u);
+ for(uint probe=0u;probe<32u;probe++,slot=(slot+1u)&(COLOR_SLOTS-1u)){
+  uint a=HASH_BASE+slot*4u;if(field[a]==h){return field[a+2u]==key&&field[a+3u]==paletteOffset&&field[a+1u]<COLOR_ROWS?field[a+1u]:0xffffffffu;}if(field[a]==0u)break;
+ }return 0xffffffffu;
+}
+uint colorHandle(Cmd c,uint sampleId,int ambient){
+ uint a=uint(pixelCount)+sampleId*4u,packedColor=owner[a+1u];int lit=clamp((c.c.z==4u?ambient:int(c.d.z))-int(owner[a]),0,lookupCount-1);
+ if(packedColor==0u)return c.d.x+uint(lit*256);
+ ivec3 q=ivec3(packedColor&7u,(packedColor>>3u)&7u,(packedColor>>6u)&7u);int excess=clamp(int(owner[a+2u])-ambient,0,31),wash=int(owner[a+3u]);
+ if((wash==0&&excess==0&&lit==ambient)||(all(equal(q,ivec3(7)))&&excess==0))return c.d.x+uint(lit*256);
+ uint row=colorRow(colorKey(ambient,lit,q,excess,wash),c.d.x);return row==0xffffffffu?row:0x80000000u|(EXACT_BASE*4u+row*256u);
+}
+// Added after static field evaluation; moving the beam never invalidates bakes.
+dvec3 flashlightRGB(Quad q,Cmd c){
+ if(lightRGB[9]==0.0LF||!q.valid)return dvec3(0);
+ dvec3 position=q.position;
+ if(c.c.z==4u)position.z=c.p2.z+c.p0.x*(position.x-c.p1.z)+c.p0.y*(position.y-c.p1.w)+(c.f.x!=0u?16.0LF:-16.0LF);
+ dvec3 delta=position-dvec3(lightRGB[0],lightRGB[1],lightRGB[2]);delta.z/=16.0LF;
+ double d2=dot(delta,delta);if(d2<1.0LF||d2>=67108864.0LF)return dvec3(0);
+ double distance=sqrt(d2);dvec3 axis=dvec3(lightRGB[7],lightRGB[8],lightRGB[10]);
+ double cosine=dot(delta,axis)/(distance*sqrt(dot(axis,axis)));if(cosine<=0.883LF)return dvec3(0);
+ double core=clamp((cosine-0.94LF)/0.045LF,0.0LF,1.0LF),spill=clamp((cosine-0.883LF)/0.067LF,0.0LF,1.0LF);
+ core=core*core*(3.0LF-2.0LF*core);spill=spill*spill*(3.0LF-2.0LF*spill);
+ double facing=dot(-delta,q.normal)/distance;if(facing<=0.0LF)return dvec3(0);facing=0.45LF+0.55LF*facing;
+ double edge=1.0LF-d2/67108864.0LF;
+ double energy=36.0LF*(core+0.12LF*spill)*edge*edge*facing/(1.0LF+d2/8000000.0LF);
+ return dvec3(energy,energy*0.96LF,energy*0.88LF);
+}
+void registerLightColors(Cmd c,uint sampleId){
+ uint a=uint(pixelCount)+sampleId*4u,packedColor=owner[a+1u];if(packedColor==0u)return;
+ ivec3 q=ivec3(packedColor&7u,(packedColor>>3u)&7u,(packedColor>>6u)&7u);int peak=int(owner[a+2u]),wash=int(owner[a+3u]);
+ uint offset=(sampleId-c.e.x)*8u,length=min(8u,c.a.y-offset);int prior=-1;
+ for(uint i=0u;i<(c.c.z==4u?length:1u);i++){
+  int ambient=c.c.z==4u?int(rawByte(c.a.w+(offset+i)*2u+1u)):clamp(int(c.d.y),0,lookupCount-1);ambient=clamp(ambient,0,lookupCount-1);if(ambient==prior)continue;prior=ambient;
+  int lit=clamp((c.c.z==4u?ambient:int(c.d.z))-int(owner[a]),0,lookupCount-1),excess=clamp(peak-ambient,0,31);
+  if((wash==0&&excess==0&&lit==ambient)||(all(equal(q,ivec3(7)))&&excess==0))continue;
+  registerColor(colorKey(ambient,lit,q,excess,wash),c.d.x);
+ }
+}
+void quantizeLight(Cmd c,uint sampleId){
+ uint a=uint(pixelCount)+sampleId*4u;int ambient=clamp(int(c.d.y),0,lookupCount-1);
+ precise dvec3 rgb=dvec3(lightRGB[16u+sampleId*3u],lightRGB[16u+sampleId*3u+1u],lightRGB[16u+sampleId*3u+2u]);
+ 
+ precise double peak=max(rgb.x,max(rgb.y,rgb.z));
+ int steps=min(31,int(peak+0.5LF));
+ 
+ if(peak<(oldBleed!=0?0.5LF:0.05LF)){owner[a]=uint(steps);owner[a+1u]=0u;owner[a+2u]=0u;owner[a+3u]=0u;return;}
+ ivec3 q;
+ if(colored==0||(referenceLighting==0&&rgb.x>=peak*0.93LF&&rgb.y>=peak*0.93LF&&rgb.z>=peak*0.93LF))q=ivec3(7);
+ else{
+  precise dvec3 numerator=rgb*7.0LF;
+  precise dvec3 scaled=dvec3(paletteDivide(numerator.x,peak),paletteDivide(numerator.y,peak),paletteDivide(numerator.z,peak))+0.5LF;q=ivec3(scaled);
+ }
+ int excess=clamp(int(peak+0.5LF)-ambient,0,31),wash=0;
+ if(oldBleed==0&&colored!=0&&bleed>0)wash=(min(15,int(paletteDivide(peak*double(bleed),40.0LF)+0.5LF))*(7-min(q.x,min(q.y,q.z)))+3)/7;
+ 
+ owner[a]=uint(steps);owner[a+1u]=512u|uint(q.x)|(uint(q.y)<<3)|(uint(q.z)<<6);owner[a+2u]=uint(int(peak+0.5LF));owner[a+3u]=uint(wash);
+}
+uint shadePixel(Cmd c,uint i,uint p,uint provided){
+ TRACE(0,c.c.z);TRACE(1,i);
+ if(c.c.z==4u&&provided==0xffffffffu)return rawByte(c.a.w+i*2u);
+ if(c.c.z==3u)return rawByte(c.a.w+i);
+ uint u=c.b.x-i*c.b.z,v=c.b.y+(c.c.z==0u?0u-i*c.b.w:i*c.b.w);
+ uint index=c.c.z==0u?((u>>((32u-c.c.x)&31u))<<c.c.y)|(c.c.y==0u?0u:(v>>(32u-c.c.y))):v>>(c.c.y&31u);
+ if(c.c.z==2u&&index>=c.c.w)index%=c.c.w;
+ uint texel=c.c.z==4u?provided:texByte(c.a.w+index);TRACE(2,index);TRACE(3,texel);
+ int ambient=clamp(int(c.d.y),0,lookupCount-1),lit=clamp(int(c.d.z),0,lookupCount-1);
+ if(c.c.z==4u){ambient=clamp(int(rawByte(c.a.w+i*2u+1u)),0,lookupCount-1);lit=ambient;}
+ TRACE(4,ambient);TRACE(5,lit);
+ uint bank=c.c.z==1u?(index&~255u):0u;
+ if(c.d.w==0u)return palByte(c.d.x+uint(lit*256)+bank+texel);
+ uint sampleId=c.e.x+i/8u,aMeta=uint(pixelCount)+sampleId*4u;
+ uint handle=owner[uint(pixelCount)+uint(lightCount)*4u+sampleId*8u+(c.c.z==4u?(i&7u):0u)];
+ if(handle!=0xffffffffu){if((handle&0x80000000u)==0u)return palByte(handle+texel);uint address=(handle&0x7fffffffu)+texel;return (field[address>>2u]>>((address&3u)*8u))&255u;}
+
+ lit=clamp((c.c.z==4u?ambient:int(c.d.z))-int(owner[aMeta]),0,lookupCount-1);uint colorCode=owner[aMeta+1u];
+ if(colorCode==0u)return palByte(c.d.x+uint(lit*256)+bank+texel);
+ ivec3 q=ivec3(colorCode&7u,(colorCode>>3)&7u,(colorCode>>6)&7u);int excess=clamp(int(owner[aMeta+2u])-ambient,0,31),wash=int(owner[aMeta+3u]);
+ TRACE(7,owner[aMeta]);TRACE(8,lit);TRACE(9,q.x);TRACE(10,q.y);TRACE(11,q.z);TRACE(12,excess);TRACE(13,wash);
+ if((wash==0&&excess==0&&lit==ambient)||(all(equal(q,ivec3(7)))&&excess==0))return palByte(c.d.x+uint(lit*256)+bank+texel);
+ return materialColor(c.d.x,ambient,lit,q,excess,wash,texel);
+}
+void registerNode(Query q,uint queryId){
+ if(!q.valid)return;uint h=nodeHash(q),slot=h&(NODE_CAP-1u);
+ for(uint probe=0u;probe<32u;probe++,slot=(slot+1u)&(NODE_CAP-1u)){
+  uint a=HASH_BASE+slot*3u,old=field[a];if(old==h){if(field[a+1u]>queryId)atomicMin(field[a+1u],queryId);return;}if(old!=0u)continue;old=atomicCompSwap(field[a],0u,h);
+  if(old==0u){uint n=atomicAdd(field[0],1u);if(n>=NODE_CAP){atomicOr(field[1],1u);return;}field[a+2u]=n;field[COMPACT_BASE+n]=slot;atomicMin(field[a+1u],queryId);return;}
+  if(old==h){if(field[a+1u]>queryId)atomicMin(field[a+1u],queryId);return;}
+ }atomicOr(field[1],2u);
+}
+// Original slopevlin's palette byte becomes the next y increment's low
+// byte. Keep that feedback and the reciprocal-table stepping exactly.
+void drawSlope(Cmd c){
+ precise double z=c.p2.x+c.p2.y;uint recip=uint(int(c.p2.w));
+ uint u=c.b.x+c.b.z*(recip<<3u),v=c.b.y+c.b.w*(recip<<3u),remaining=c.a.y;
+ while(remaining>0u){
+  uint zf=floatBitsToUint(float(z)),bits=zf<<1u,index=(bits&0x00ffe000u)>>13u;
+  uint next=uint(paletteDivide(2199023255552.0LF,double(index+2048u)))>>(((bits>>24u)-2u)&31u);if((zf&0x80000000u)!=0u)next=~next;
+  uint block=min(8u,remaining),du=(c.b.z*(next-recip)&~255u)|block,dv=c.b.w*(next-recip);recip=next;z+=c.p2.y;
+  for(uint k=0u;k<block;k++){
+   uint i=remaining-1u-k,texIndex=((u>>((32u-c.c.x-c.c.y)&31u))&(((1u<<c.c.x)-1u)<<c.c.y))+(v>>((32u-c.c.y)&31u));
+   uint texel=texByte(c.c.w+texIndex);u+=du;v+=dv;uint p=uint(int(c.a.x)+int(c.a.z)*int(i));uint color=shadePixel(c,i,p,texel);
+   rawStoreByte(c.a.w+i*2u,color);dv=(dv&~255u)|color;du=(du&~255u)|((du-1u)&255u);
+  }remaining-=block;
+ }
+}
+uniform int worldCacheTick,worldCacheSide,worldCacheInit,worldCacheEnabled;
+const uint FACTOR_BASE=6815760u,FACTOR_WORDS=2097152u;
+const uint RADIANCE_BASE=11010064u,RADIANCE_WORDS=5242880u;
+#if WORLD_PHASE == 14 || WORLD_PHASE == 15
+// WORLD_LIGHTING
+#endif
+void dispatchArgs(uint slot,uint groups){
+ groups=max(groups,1u);uint x=min(groups,65535u);
+ uint base=uint(pixelCount)+uint(lightCount)*12u+slot*3u;
+ owner[base]=x;owner[base+1u]=(groups+x-1u)/x;owner[base+2u]=1u;
+}
+void main(){
+ uint group=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x,id=group*64u+gl_LocalInvocationID.x;
+ // Status and outgoing sampler state travel with the indexed image, avoiding
+ // separate CPU readbacks from the much larger field and light buffers.
+ if(phase==19){
+  if(id==0u){uint a=(uint(pixelCount)+3u)/4u+64u;
+   for(uint j=0u;j<8u;j++)pixels[a+j]=field[j];
+   for(uint j=0u;j<6u;j++)pixels[a+8u+j]=0u;
+   if(fieldMode!=0&&tailLight>=0&&tailLight<lightCount)for(uint j=0u;j<3u;j++){
+    uvec2 bits=unpackDouble2x32(lightRGB[16u+uint(tailLight)*3u+j]);pixels[a+8u+j*2u]=bits.x;pixels[a+9u+j*2u]=bits.y;
+   }
+  }return;
+ }
+ if(phase==16){if(id==0u){uint n=min(field[0],NODE_CAP);dispatchArgs(0u,(n+63u)/64u);dispatchArgs(1u,(n+63u)/64u);}return;}
+ if(phase==17){if(id==0u)dispatchArgs(2u,(min(field[2],EXACT_CAP)+63u)/64u);return;}
+ if(phase==18){if(id==0u)dispatchArgs(3u,min(field[0],COLOR_ROWS));return;}
+ if(phase==0){if(id<uint(pixelCount))owner[id]=0u;
+  if(fieldMode>=2&&worldCacheInit!=0&&id<262144u){field[RADIANCE_BASE+id*20u+18u]=0u;field[RADIANCE_BASE+RADIANCE_WORDS+id*20u+18u]=0u;}
+  if(fieldMode!=0&&id<NODE_CAP){uint a=HASH_BASE+id*3u;field[a]=0u;field[a+1u]=0xffffffffu;field[a+2u]=NODE_CAP;}if(fieldMode!=0&&id<SAMPLE_CAP){field[SAMPLE_BASE+id*2u]=0u;field[SAMPLE_BASE+id*2u+1u]=0xffffffffu;}if(fieldMode!=0&&id<16u)field[id]=0u;if(fieldMode>=2&&worldCacheInit!=0&&id<262144u){field[FACTOR_BASE+id*8u+4u]=0u;field[FACTOR_BASE+FACTOR_WORDS+id*8u+4u]=0u;}return;}
+ if(phase==1){
+  if(group>=uint(commandCount))return;Cmd c=cmds[group];
+  if(fieldMode!=0&&c.d.w!=0u)for(uint i=gl_LocalInvocationID.x;i<(c.a.y+7u)/8u;i+=64u)field[OWNER_BASE+c.e.x+i]=group;
+  for(uint i=gl_LocalInvocationID.x;i<c.a.y;i+=64u){int p=int(c.a.x)+int(c.a.z)*int(i);if(p>=0&&p<pixelCount)atomicMax(owner[p],group+1u);}return;
+ }
+ if(phase==2){
+  if(id>=uint(lightCount))return;uint h=sampleHash(sampleKey(id)),slot=h&(SAMPLE_CAP-1u);
+  for(uint probe=0u;probe<32u;probe++,slot=(slot+1u)&(SAMPLE_CAP-1u)){
+   uint a=SAMPLE_BASE+slot*2u,old=field[a];if(old==h){if(field[a+1u]>id)atomicMin(field[a+1u],id);return;}if(old!=0u)continue;old=atomicCompSwap(field[a],0u,h);if(old==0u||old==h){if(field[a+1u]>id)atomicMin(field[a+1u],id);return;}
+  }return;
+ }
+ if(phase==3){
+  if(id>=uint(lightCount)||canonicalSample(id)!=id)return;Cmd c=cmds[field[OWNER_BASE+id]];if(c.d.w==2u)return;uint sides=(c.c.z==0u||c.c.z==4u)?2u:1u;
+  for(uint side=0u;side<sides;side++){Quad quad=projectQuad(id,side);for(uint corner=0u;corner<4u;corner++)registerNode(quadNode(quad,corner),id*8u+side*4u+corner);}return;
+ }
+ if(phase==4){
+  if(id>=field[0])return;uint slot=field[COMPACT_BASE+id],a=REQUEST_BASE+id*16u;Query q=queryNode(field[HASH_BASE+slot*3u+1u]);
+  field[a]=uint(q.key.x);field[a+1u]=uint(q.key.y);field[a+2u]=uint(q.key.z);field[a+3u]=uint(q.key.w);
+  uvec2 v=unpackDouble2x32(q.normal.x);field[a+4u]=v.x;field[a+5u]=v.y;v=unpackDouble2x32(q.normal.y);field[a+6u]=v.x;field[a+7u]=v.y;v=unpackDouble2x32(q.normal.z);field[a+8u]=v.x;field[a+9u]=v.y;return;
+ }
+ if(phase==5){
+  if(id>=uint(lightCount)||canonicalSample(id)!=id)return;Cmd c=cmds[field[OWNER_BASE+id]];bool a,b=false;uint destination=16u+uint(lightCount)*3u+id*6u;
+  a=false;precise dvec3 rgb=c.d.w==2u?dvec3(0):interpolateField(id,0u,destination,a),second=dvec3(0);
+  if(c.d.w!=2u&&(c.c.z==0u||c.c.z==4u))second=interpolateField(id,4u,destination+3u,b);
+  if(a||b)atomicOr(field[3],4u);
+  for(uint j=0u;j<3u;j++){lightRGB[destination+j]=rgb[j];lightRGB[destination+3u+j]=second[j];}return;
+ }
+ if(phase==10){
+  if(id>=field[2])return;uint a=EXACT_BASE+id*20u,destination=field[a+16u];
+  for(uint j=0u;j<3u;j++)lightRGB[destination+j]=packDouble2x32(uvec2(field[a+j*2u],field[a+j*2u+1u]));return;
+ }
+ #if WORLD_PHASE == 14
+ if(phase==14){if(id==0u)field[5]=min(field[0],NODE_CAP);if(id<field[0]&&id<NODE_CAP)worldNode(id);return;}
+ #endif
+ #if WORLD_PHASE == 15
+ if(phase==15){if(id<field[2]&&id<EXACT_CAP)worldExact(id);return;}
+ #endif
+ if(phase==11){if(id<COLOR_SLOTS)field[HASH_BASE+id*4u]=0u;if(id==0u)field[0]=0u;return;}
+ if(phase==12){
+  if(group>=min(field[0],COLOR_ROWS))return;uint a=HASH_BASE+field[COMPACT_BASE+group]*4u,key=field[a+2u],paletteOffset=field[a+3u];
+  int ambient=int(key&63u),lit=int((key>>6u)&63u),excess=int((key>>21u)&31u),wash=int(key>>28u);ivec3 q=ivec3((key>>12u)&7u,(key>>15u)&7u,(key>>18u)&7u);uint word=0u;
+  for(uint j=0u;j<4u;j++)word|=materialColor(paletteOffset,ambient,lit,q,excess,wash,gl_LocalInvocationID.x*4u+j)<<(j*8u);
+  field[EXACT_BASE+group*64u+gl_LocalInvocationID.x]=word;return;
+ }
+ if(phase==13){
+  if(group>=uint(commandCount))return;Cmd c=cmds[group];if(c.d.w==0u)return;
+  for(uint i=gl_LocalInvocationID.x;i<(c.a.y+7u)/8u;i+=64u){uint sampleId=c.e.x+i,offset=i*8u,length=min(8u,c.a.y-offset);
+   for(uint j=0u;j<(c.c.z==4u?length:1u);j++){int ambient=c.c.z==4u?clamp(int(rawByte(c.a.w+(offset+j)*2u+1u)),0,lookupCount-1):clamp(int(c.d.y),0,lookupCount-1);owner[uint(pixelCount)+uint(lightCount)*4u+sampleId*8u+j]=colorHandle(c,sampleId,ambient);}
+  }return;
+ }
+ if(phase==7){if(id<uint(commandCount)&&cmds[id].c.z==4u)drawSlope(cmds[id]);return;}
+ if(phase==8){
+  if(id>=uint(lightCount))return;uint n=canonicalSample(id),source=16u+uint(lightCount)*3u+n*6u;Cmd c=cmds[field[OWNER_BASE+id]];
+  uint offset=(id-c.e.x)*8u,length=min(8u,c.a.y-offset);precise double mixWeight=(c.c.z==0u||c.c.z==4u)?double(planeY(c,offset,length)&3)*0.25LF:0.0LF;
+  dvec3 beam=dvec3(0),secondBeam=dvec3(0);
+  if(lightRGB[9]!=0.0LF){beam=flashlightRGB(projectQuad(id,0u),c);if(c.c.z==0u||c.c.z==4u)secondBeam=flashlightRGB(projectQuad(id,1u),c);}
+  for(uint j=0u;j<3u;j++){precise double a=lightRGB[source+j]+beam[j],b=lightRGB[source+3u+j]+secondBeam[j];lightRGB[16u+id*3u+j]=a+(b-a)*mixWeight;}return;
+ }
+ if(phase==6){
+  if(group>=uint(commandCount))return;Cmd c=cmds[group];if(c.d.w==0u)return;
+  for(uint i=gl_LocalInvocationID.x;i<(c.a.y+7u)/8u;i+=64u){quantizeLight(c,c.e.x+i);registerLightColors(c,c.e.x+i);}return;
+ }
+ if(id>=uint((pixelCount+3)/4))return;
+ uint word=pixels[id];
+ for(uint lane=0u;lane<4u;lane++){
+  uint p=id*4u+lane;if(p>=uint(pixelCount))break;uint commandId=owner[p];if(commandId==0u)continue;
+  Cmd c=cmds[commandId-1u];uint i=uint((int(p)-int(c.a.x))/int(c.a.z));uint color=shadePixel(c,i,p,0xffffffffu);
+  word=(word&~(255u<<(lane*8u)))|(color<<(lane*8u));
+ }
+ pixels[id]=word;
+}
+

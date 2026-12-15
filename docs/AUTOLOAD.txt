@@ -1,0 +1,19 @@
+AFTERBURN ENGINE - VOXEL AUTOLOAD
+
+Put the original voxel pack ZIP in this folder, then start TuinDukeEnhanced.exe.
+You can also put an extracted pack folder here, containing duke3d.def.
+No Python, manual importer or changes to the ZIP are required.
+
+The first time a voxel pack is detected, the game asks whether to enable voxels.
+It remembers Yes or No. Later use F10 > Video and HUD > Voxels to change it.
+
+Active DEF includes, model scale/rotation and matching maphacks are imported
+automatically. The first import takes longer; later starts reuse .cache.
+The original ZIP is kept unchanged. Removing the ZIP disables its autoload
+selection on the next launch. Existing manually imported voxels remain a fallback.
+Use one voxel pack at a time; if multiple valid packs exist, the last filename
+alphabetically takes precedence. Unrelated or invalid ZIPs are skipped and
+reported in autoload.log. Pack assets are never executed.
+
+The helper uses the .NET Framework included with current Windows installations.
+Keep AfterburnVoxelAutoload.exe alongside the game executable.

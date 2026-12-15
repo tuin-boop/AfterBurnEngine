@@ -1,0 +1,126 @@
+#version 430
+#extension GL_ARB_gpu_shader_fp64 : require
+#extension GL_ARB_gpu_shader_int64 : require
+// GPL-2.0-or-later. Build's integer visibility, exact existing fallback samples.
+layout(local_size_x=64) in;
+struct Request {dvec4 position;dvec4 normal;};
+struct Source {dvec4 position;dvec4 normal;dvec4 color;dvec4 meta;};
+struct Sector {ivec4 heights;ivec4 walls;ivec4 slope;ivec4 extra;};
+struct Wall {ivec4 point;ivec4 flags;};
+layout(std430,binding=0) readonly buffer Requests {Request requests[];};
+layout(std430,binding=1) readonly buffer Sources {Source sources[];};
+layout(std430,binding=2) readonly buffer Sectors {Sector sectors[];};
+layout(std430,binding=3) readonly buffer Walls {Wall walls[];};
+layout(std430,binding=4) readonly buffer Candidates {int candidates[];};
+layout(std430,binding=5) writeonly buffer Results {dvec4 results[];};
+struct Factor {uvec4 key;uvec4 meta;};
+layout(std430,binding=6) readonly buffer PriorFactors {Factor prior[];};
+layout(std430,binding=7) buffer NewFactors {Factor nextFactors[];};
+uniform int requestCount,intensity,oldBleed,cacheClear,cacheTick,nodeCache;
+uint factorHash(ivec4 p,uint shape){uint h=uint(p.x)*73856093u^uint(p.y)*19349663u^uint(p.z)*83492791u^uint(p.w)*2246822519u^shape*2654435761u;h^=h>>16;h*=0x7feb352du;h^=h>>15;return h&262143u;}
+
+
+// Estimate the integer quotient in FP64, then correct with integer arithmetic.
+// The final quotient is exact; this avoids emulated long integer division.
+int exactQuotient(int64_t numerator,int denominator) {
+    int q=int(double(numerator)/double(denominator));
+    int64_t remainder=numerator-int64_t(q)*int64_t(denominator);
+    if(numerator>=0l){if(remainder<0l)q--;else if(remainder>=int64_t(denominator))q++;}
+    else {if(remainder>0l)q++;else if(remainder<=-int64_t(denominator))q--;}
+    return q;
+}
+
+ivec2 slopeHeights(int sector,ivec2 p) {
+    Sector s=sectors[sector];ivec2 z=s.heights.xy;
+    if(((s.walls.z|s.walls.w)&2)!=0&&s.extra.x!=0){
+        int j=int((int64_t(s.slope.z)*int64_t(p.y-s.slope.y)-int64_t(s.slope.w)*int64_t(p.x-s.slope.x))>>3);
+        if((s.walls.z&2)!=0)z.x+=exactQuotient(int64_t(s.heights.z)*int64_t(j),s.extra.x);
+        if((s.walls.w&2)!=0)z.y+=exactQuotient(int64_t(s.heights.w)*int64_t(j),s.extra.x);
+    }
+    return z;
+}
+// -1 requests the original CPU traversal for an unusually long portal chain.
+bool crossWitness(ivec2 a,ivec2 delta,int index,bool fraction,out int result) {
+    Wall w=walls[index];ivec2 q=walls[w.point.z].point.xy,p31=w.point.xy-a,p34=w.point.xy-q;
+    int bot=int(uint(delta.y)*uint(p34.x)-uint(delta.x)*uint(p34.y));if(bot<=0)return false;
+    int t=int(uint(delta.y)*uint(p31.x)-uint(delta.x)*uint(p31.y));if(uint(t)>=uint(bot))return false;
+    t=int(uint(p31.y)*uint(p34.x)-uint(p31.x)*uint(p34.y));if(uint(t)>=uint(bot))return false;
+    if(fraction)result=exactQuotient(int64_t(t)*16777216l,bot);return true;
+}
+bool witnessBlocked(ivec3 a,ivec3 b,int offset) {
+    int count=candidates[offset++];ivec3 delta=b-a;
+    for(int i=0;i<count;i++){
+        int length=candidates[offset++],current=candidates[offset++];int index=candidates[offset+length-1];Wall last=walls[index];
+        bool solid=last.point.w<0||(last.flags.x&32)!=0,match=true;int t=0;
+        for(int k=0;k<length;k++)if(!crossWitness(a.xy,delta.xy,candidates[offset+k],!solid&&k==length-1,t)){match=false;break;}
+        offset+=length;if(!match)continue;if(solid)return true;
+        ivec3 p=a+ivec3(int((int64_t(delta.x)*int64_t(t))>>24),int((int64_t(delta.y)*int64_t(t))>>24),int((int64_t(delta.z)*int64_t(t))>>24));
+        ivec2 z=slopeHeights(current,p.xy);if(p.z<=z.x||p.z>=z.y)return true;
+        z=slopeHeights(last.point.w,p.xy);if(p.z<=z.x||p.z>=z.y)return true;
+    }
+    return false;
+}
+int visible(ivec3 a,int first,ivec3 b,int target) {
+    if(a.xy==b.xy)return first==target?1:0;
+    ivec3 delta=b-a;int queue[64];queue[0]=first;int count=1;
+    for(int head=0;head<count;head++){
+        int current=queue[head];Sector s=sectors[current];
+        for(int index=s.walls.x;index<s.walls.x+s.walls.y;index++){
+            Wall w=walls[index];ivec2 q=walls[w.point.z].point.xy;
+            ivec2 p31=w.point.xy-a.xy,p34=w.point.xy-q;
+            int bot=int(uint(delta.y)*uint(p34.x)-uint(delta.x)*uint(p34.y));if(bot<=0)continue;
+            int t=int(uint(delta.y)*uint(p31.x)-uint(delta.x)*uint(p31.y));if(uint(t)>=uint(bot))continue;
+            t=int(uint(p31.y)*uint(p34.x)-uint(p31.x)*uint(p34.y));if(uint(t)>=uint(bot))continue;
+            int next=w.point.w;if(next<0||(w.flags.x&32)!=0)return 0;
+            t=exactQuotient(int64_t(t)*16777216l,bot);
+            ivec3 p=a+ivec3(int((int64_t(delta.x)*int64_t(t))>>24),int((int64_t(delta.y)*int64_t(t))>>24),int((int64_t(delta.z)*int64_t(t))>>24));
+            ivec2 z=slopeHeights(current,p.xy);if(p.z<=z.x||p.z>=z.y)return 0;
+            z=slopeHeights(next,p.xy);if(p.z<=z.x||p.z>=z.y)return 0;
+            bool found=false;for(int i=0;i<count;i++)if(queue[i]==next){found=true;break;}
+            if(!found){if(count==64)return -1;queue[count++]=next;}
+        }
+    }
+    for(int i=0;i<count;i++)if(queue[i]==target)return 1;
+    return 0;
+}
+void main() {
+    uint id=gl_GlobalInvocationID.x;if(cacheClear!=0){if(id<262144u)nextFactors[id].meta=uvec4(0);return;}if(id>=uint(requestCount))return;
+    Request r=requests[id];int sector=int(r.normal.w),offset=candidates[sector];
+    precise dvec3 rgb=dvec3(0.0LF);
+    for(int i=0;i<candidates[offset];i++){
+        Source e=sources[candidates[offset+1+i]];if(e.normal.w<=0.0LF)continue;
+        precise dvec3 d=r.position.xyz-e.position.xyz;d.z/=16.0LF;
+        precise double d2=d.x*d.x+d.y*d.y+d.z*d.z,r2=e.position.w*e.position.w;
+        if(d2>=r2)continue;
+        precise double facing=1.0LF,t,emitter=1.0LF,receiverDot=0.0LF,emitterDot=0.0LF;
+        bool receiver=any(notEqual(r.normal.xyz,dvec3(0.0LF)));
+        if(receiver){receiverDot=-d.x*r.normal.x-d.y*r.normal.y-d.z*r.normal.z;if(receiverDot<=0.0LF)continue;}
+        if(e.meta.y!=0.0LF){
+            emitterDot=d.x*e.normal.x+d.y*e.normal.y+d.z*e.normal.z;
+            if(emitterDot<((oldBleed!=0||e.normal.z!=0.0LF)?0.0LF:-16.0LF))continue;
+        }
+        precise double distance=max(1.0LF,sqrt(d2));
+        if(receiver){t=receiverDot/distance;facing=oldBleed!=0?t:0.40LF+0.60LF*t;}
+        ivec4 key=ivec4(ivec3(r.position.xyz),sector);uint shape=uint(e.meta.w),stamp=uint(sectors[sector].extra.y),slot=factorHash(key,shape);
+        bool cached=r.position.w!=0.0LF&&nodeCache!=0&&prior[slot].meta.x!=0u&&prior[slot].meta.y==shape&&prior[slot].meta.z==stamp&&all(equal(prior[slot].key,uvec4(key)));
+        if(cached)t=double(uintBitsToFloat(prior[slot].meta.w));else{
+            t=0.0LF;
+            if(!witnessBlocked(ivec3(e.position.xyz),ivec3(r.position.xyz),int(e.meta.z))){
+                int v=visible(ivec3(e.position.xyz),int(e.meta.x),ivec3(r.position.xyz),sector);
+                if(v<0){results[id]=dvec4(0.0LF,0.0LF,0.0LF,-1.0LF);return;}
+                if(v!=0){
+                    if(e.meta.y!=0.0LF)emitter=oldBleed!=0?0.25LF+0.75LF*emitterDot/distance:0.60LF+0.40LF*max(0.0LF,emitterDot)/distance;
+                    t=1.0LF-d2/r2;t=(oldBleed!=0?t*t:t*(0.6LF+0.4LF*t))*emitter;
+                }
+            }
+            if(r.position.w!=0.0LF)t=double(float(t));
+        }
+        if(r.position.w!=0.0LF&&nodeCache!=0&&atomicExchange(nextFactors[slot].meta.x,uint(cacheTick))!=uint(cacheTick)){
+            nextFactors[slot].key=uvec4(key);nextFactors[slot].meta.y=shape;nextFactors[slot].meta.z=stamp;nextFactors[slot].meta.w=floatBitsToUint(float(t));
+        }
+        if(t<=0.0LF)continue;
+        t*=e.normal.w*facing*double(intensity)/100.0LF;
+        rgb.x+=t*e.color.x;rgb.y+=t*e.color.y;rgb.z+=t*e.color.z;
+    }
+    results[id]=dvec4(rgb,1.0LF);
+}
