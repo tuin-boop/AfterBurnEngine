@@ -19,7 +19,7 @@ The game project and executable are still named **TuinDuke Enhanced**.
   GPU bloom and presentation, with original CPU rendering and fallback paths.
 - **F** toggles a warm flashlight with a bright center, soft spill and distance
   falloff. It follows mouse look and keeps the original texture detail.
-- Optional outdoor wind visuals: sparse drifting dust and fluttering paper,
+- Optional outdoor wind visuals: sparse drifting dust particles,
   gentle gusts, native world clipping and an F10 toggle. No added wind sound.
 - Optional voxel replacements, original DEF mappings and checksum-matched
   maphacks. Models clip against foreground and solid level geometry.

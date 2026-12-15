@@ -4,9 +4,9 @@
 The preference is saved as `Effects/OutdoorWind`. This is a visual effect only;
 it adds no wind audio and changes no mixer or music code.
 
-Sparse dust flecks and small fluttering paper scraps drift through exposed
+Sparse dust flecks drift through exposed
 outdoor areas. A slow shared direction change and a gentler gust cycle keep
-their motion coherent. Paper stays near the local floor; dust drifts around
+their motion coherent. Dust drifts around
 the player's height. Positions interpolate between 30 Hz cosmetic updates.
 
 Exposure uses the map's parallax-sky ceiling. Enclosed rooms, underwater sectors,
@@ -16,11 +16,12 @@ them crossing into solid geometry or enclosed sectors. Existing outdoor particle
 can remain visible through openings while the player moves indoors.
 
 The original masked-sprite renderer supplies world depth and occlusion. These
-are not a screen overlay. The fixed pool holds at most 40 particles, including
-at most eight paper scraps, and leaves original actors priority in the visible
+are not a screen overlay. The fixed pool holds at most 24 dust particles, with
+at most one spawn attempt every two cosmetic updates. Paper scraps are removed.
+The system leaves original actors priority in the visible
 sprite list. No game sprites, AI slots, collision state or gameplay RNG are used.
 State resets on level/save load and is not written into the original save format.
-Tiny indexed textures are created locally in reserved tiles 6110–6113; ART mods
+Tiny indexed textures are created locally in reserved tiles 6110–6111; ART mods
 using those IDs need a different allocation.
 
 `TUINDUKE_WIND_AUDIT=1` enables native outdoor/indoor/space/underwater checks and
