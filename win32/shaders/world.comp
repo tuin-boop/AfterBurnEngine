@@ -102,10 +102,11 @@ uint nodeHash(Query q){
  uint h=uint(q.key.x)*73856093u^uint(q.key.y)*19349663u^uint(q.key.z)*83492791u^uint(q.key.w)*2654435761u;
  h^=uint(int(q.normal.x*65536.0LF))*2246822519u^uint(int(q.normal.y*65536.0LF))*3266489917u^uint(int(q.normal.z*65536.0LF));h^=h>>16;h*=0x7feb352du;h^=h>>15;return h==0u?1u:h;
 }
+bool matchesNode(Query q,uint n);
 uint findNode(Query q){
  uint h=nodeHash(q),slot=h&(NODE_CAP-1u);
  for(uint probe=0u;probe<32u;probe++,slot=(slot+1u)&(NODE_CAP-1u)){
-  uint a=HASH_BASE+slot*3u;if(field[a]==h)return field[a+2u];if(field[a]==0u)break;
+  uint a=HASH_BASE+slot*3u;if(field[a]==h&&matchesNode(q,field[a+2u]))return field[a+2u];if(field[a]==0u)break;
  }return NODE_CAP;
 }
 bool matchesNode(Query q,uint n){
@@ -124,7 +125,7 @@ dvec3 interpolateField(uint sampleId,uint first,uint destination,out bool failed
  precise dvec3 rgb=dvec3(0);precise double weights=0.0LF;bool projected=false;failed=false;Quad quad=projectQuad(sampleId,first/4u);
  for(uint corner=0u;corner<4u;corner++){
   Query q=quadNode(quad,corner);if(!q.valid)continue;projected=true;uint n=findNode(q);
-  if(!matchesNode(q,n)){failed=true;continue;}uint a=REQUEST_BASE+n*16u;if(field[a+10u]==0u)continue;
+  if(n>=NODE_CAP){failed=true;continue;}uint a=REQUEST_BASE+n*16u;if(field[a+10u]==0u)continue;
   weights+=q.weight;rgb+=dvec3(uintBitsToFloat(field[a+11u]),uintBitsToFloat(field[a+12u]),uintBitsToFloat(field[a+13u]))*q.weight;
  }
  if(weights>0.00001LF)rgb=dvec3(paletteDivide(rgb.x,weights),paletteDivide(rgb.y,weights),paletteDivide(rgb.z,weights));
@@ -246,12 +247,23 @@ uint shadePixel(Cmd c,uint i,uint p,uint provided){
  if((wash==0&&excess==0&&lit==ambient)||(all(equal(q,ivec3(7)))&&excess==0))return palByte(c.d.x+uint(lit*256)+bank+texel);
  return materialColor(c.d.x,ambient,lit,q,excess,wash,texel);
 }
+// A 32-bit hash is a bucket hint, not a lighting-node identity. Coalesce only
+// matching coordinates, sector and quantized normal, as in the CPU cache.
+int registeredNodeMatch(uint a,Query q){
+ uint previous=field[a+1u];if(previous==0xffffffffu)return -1;
+ Query other=queryNode(previous);
+ return all(equal(q.key,other.key))&&all(equal(ivec3(q.normal*65536.0LF),ivec3(other.normal*65536.0LF)))?1:0;
+}
 void registerNode(Query q,uint queryId){
- if(!q.valid)return;uint h=nodeHash(q),slot=h&(NODE_CAP-1u);
+ if(!q.valid)return;uint h=nodeHash(q),slot=h&(NODE_CAP-1u);bool collision=false;
  for(uint probe=0u;probe<32u;probe++,slot=(slot+1u)&(NODE_CAP-1u)){
-  uint a=HASH_BASE+slot*3u,old=field[a];if(old==h){if(field[a+1u]>queryId)atomicMin(field[a+1u],queryId);return;}if(old!=0u)continue;old=atomicCompSwap(field[a],0u,h);
-  if(old==0u){uint n=atomicAdd(field[0],1u);if(n>=NODE_CAP){atomicOr(field[1],1u);return;}field[a+2u]=n;field[COMPACT_BASE+n]=slot;atomicMin(field[a+1u],queryId);return;}
-  if(old==h){if(field[a+1u]>queryId)atomicMin(field[a+1u],queryId);return;}
+  uint a=HASH_BASE+slot*3u,old=field[a];
+  // An owner still publishing its representative may cause a harmless duplicate.
+  // Keep probing instead of spinning on another invocation in the same warp.
+  if(old==h){int match=registeredNodeMatch(a,q);if(match==1){atomicMin(field[a+1u],queryId);return;}collision=collision||match==0;continue;}
+  if(old!=0u)continue;old=atomicCompSwap(field[a],0u,h);
+  if(old==0u){uint n=atomicAdd(field[0],1u);if(n>=NODE_CAP){atomicOr(field[1],1u);return;}field[a+2u]=n;field[COMPACT_BASE+n]=slot;atomicMin(field[a+1u],queryId);if(collision)atomicAdd(field[7],1u);return;}
+  if(old==h){int match=registeredNodeMatch(a,q);if(match==1){atomicMin(field[a+1u],queryId);return;}collision=collision||match==0;}
  }atomicOr(field[1],2u);
 }
 // Original slopevlin's palette byte becomes the next y increment's low

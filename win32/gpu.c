@@ -281,7 +281,7 @@ static void world_indirect(const TDWorldBatch *b,int phase,int slot)
     pDispatchComputeIndirect((b->pitch*b->height+b->light_count*12L+slot*3L)*4L);
     pMemoryBarrier(0xffffffffUL);pBindBuffer(0x90EE,0);
 }
-static unsigned long world_end_views,world_end_nodes,world_end_exact,world_end_baked;
+static unsigned long world_end_views,world_end_nodes,world_end_exact,world_end_baked,world_node_collisions;
 static double world_clock(void){LARGE_INTEGER t,f;QueryPerformanceCounter(&t);QueryPerformanceFrequency(&f);return (double)t.QuadPart*1000.0/f.QuadPart;}
 static double world_phase_ms[5],world_read_detail[4],world_upload_parts[11];static unsigned long world_upload_records;static unsigned long world_driver_calls;
 int td_gpu_world_draw(const TDWorldBatch *b)
@@ -435,7 +435,7 @@ int td_gpu_world_draw(const TDWorldBatch *b)
         unsigned long trace[64];memcpy(trace,read_data+((pixels+3)&~3L),256);
         printf("World pixel trace:");for(i=0;i<44;i++)printf(" %lu",trace[i]);printf("\n");
     }
-    if(b->field_mode>=2){unsigned long guard[8];memcpy(guard,read_data+((pixels+3)&~3L)+256,32);world_end_views++;world_end_nodes+=guard[5];world_end_exact+=guard[2];world_end_baked+=guard[6];if(guard[1]||guard[3]){printf("GPU world scene requires original CPU replay (flags %lu/%lu)\n",guard[1],guard[3]);pBindBuffer(0x90D2,0);return -1;}}
+    if(b->field_mode>=2){unsigned long guard[8];memcpy(guard,read_data+((pixels+3)&~3L)+256,32);world_end_views++;world_end_nodes+=guard[5];world_end_exact+=guard[2];world_end_baked+=guard[6];world_node_collisions+=guard[7];if(guard[1]||guard[3]){printf("GPU world scene requires original CPU replay (flags %lu/%lu)\n",guard[1],guard[3]);pBindBuffer(0x90D2,0);return -1;}}
     if(b->field_mode&&b->tail_light>=0)memcpy(b->tail_rgb,read_data+((pixels+3)&~3L)+288,24);
     if(td_verifying&&getenv("TUINDUKE_VERIFY_PACKED_READBACK")){
         unsigned long original[8];double rgb[3];
@@ -452,7 +452,7 @@ int td_gpu_world_draw(const TDWorldBatch *b)
         if(world_driver_calls>10){world_gpu_records++;for(q=0;q<12;q++)world_gpu_phase[q]+=(double)(ticks[q+1]-ticks[q])/1000000.0;}
         if(world_gpu_records&&world_driver_calls%30==0){printf("GPU timestamps (%lu samples):",world_gpu_records);for(q=0;q<12;q++)printf(" p%d=%.4f",q,world_gpu_phase[q]/world_gpu_records);puts(" ms");}
     }
-    if(td_verifying&&world_driver_calls%45==0)printf("GPU world end-to-end: views=%lu nodes=%lu exact_rays=%lu baked_nodes=%lu\n",world_end_views,world_end_nodes,world_end_exact,world_end_baked);
+    if(td_verifying&&world_driver_calls%45==0)printf("GPU world end-to-end: views=%lu nodes=%lu exact_rays=%lu baked_nodes=%lu node_hash_collisions=%lu\n",world_end_views,world_end_nodes,world_end_exact,world_end_baked,world_node_collisions);
     if(td_verifying&&world_driver_calls%45==0&&world_upload_records){printf("GPU CPU upload parts (%lu samples):",world_upload_records);for(i=0;i<11;i++)printf(" u%ld=%.4f",i,world_upload_parts[i]/world_upload_records);puts(" ms");}
     if(td_verifying&&world_driver_calls%45==0)printf("GPU packed return audits=%lu\n",world_return_audits);
     if(td_verifying&&world_driver_calls%45==0)printf("GPU world CPU detail: final_queue=%.4f frame_read=%.4f guard_tail=%.4f finish_copy=%.4f ms/draw\n",world_read_detail[0]/world_driver_calls,world_read_detail[1]/world_driver_calls,world_read_detail[2]/world_driver_calls,world_read_detail[3]/world_driver_calls);

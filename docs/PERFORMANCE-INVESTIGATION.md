@@ -1,5 +1,47 @@
 # Saved-scene performance investigation, 16 December 2026
 
+## TEST18: lighting-node hash collisions
+
+TEST18 exposed a repeated GPU-to-CPU replay. At 2560×1440, the renderer attempted
+121 views but completed only one on the GPU; the other 120 were replayed on the
+CPU after the GPU status check rejected an unmatched lighting node. The GPU
+table treated an equal 32-bit hash as an equal node. Distinct coordinates,
+sectors or quantized normals can share that hash.
+
+Registration now compares the complete node identity before sharing an entry,
+and lookup continues probing past a different node with the same hash. A thread
+whose representative is not yet published is skipped without spinning; duplicate
+equal nodes are safe. Existing capacity, probe-limit and status fallbacks remain.
+No lighting samples, light strengths, shadow tests, texture/voxel detail, output
+resolution or buffer limits were reduced. Collision statistics use the existing
+GPU status readback rather than an additional synchronization step.
+
+Both runs used 120 frames, discarding the first 20 for these median timings,
+with world renderer/fields 2, voxels, monsters off, bloom 100, room contrast 8,
+light bleed 200 and night darkness 75%. Presentation was uncapped for profiling.
+
+| Median time | Before | After |
+| --- | ---: | ---: |
+| Complete frame | 26.909 ms | 8.367 ms |
+| Rendering | 25.903 ms | 7.572 ms |
+| World flush | 21.795 ms | 3.563 ms |
+| GPU world timestamp | 2.031 ms | 2.756 ms |
+
+The after run completed all 121 GPU views with zero CPU replays. By view 90 it
+had resolved 196 hash collisions. Complete-frame time corresponds to roughly
+37 versus 120 FPS in this fixed saved view; it is not a campaign-wide FPS claim.
+GPU gathering itself costs somewhat more because identity checks are now exact,
+while avoiding the CPU replay removes the much larger cost.
+
+`tools/verify-world-node-collisions.ps1` uses local TEST18 in slot 0. Its fixed
+48-frame and moving 16-frame 1440p checks require real collision coverage and no
+CPU replays. CPU/GPU indexed images, presented images and every frame hash match,
+and native lighting-node audits pass. A separate known Episode 3 interior still
+uses the conservative fallback for another condition; its output remains exactly
+equal to the CPU reference. That separate fallback was not disabled by this fix.
+
+## Earlier saved-scene investigations
+
 The TEST2 flame, TEST3 street and PERF100 saves were profiled in an isolated
 runtime. Lighting stayed at the player's settings: intensity 100, bleed 200,
 colored bleed 150, bloom 100, room contrast 0, with colored lights, GPU world
