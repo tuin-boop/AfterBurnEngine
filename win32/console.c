@@ -22,6 +22,8 @@ static const char *commands[]={
     "bleed 50..200         light bleed reach",
     "colorbleed 0..200     colored light strength",
     "fps 0..1000           frame limit (0 unlimited)",
+    "perf [on/off]         CPU/GPU frame timings (Ctrl-F8)",
+    "perf dump/reset       save 256 frames / clear timings",
     "renderer cpu/gpu/auto world drawing device",
     "lighting cpu/gpu/auto lighting device",
     "mouselook [on/off]    mouse look",
@@ -120,6 +122,12 @@ static void td_console_execute(const char *line)
         sprintf(text,"%ld X %ld  FPS LIMIT %d  WORLD %s  LIGHTING %s",ScreenWidth,ScreenHeight,td_fps_limit,td_gpu_world_mode==2?"AUTO":(td_gpu_world_mode?"GPU":"CPU"),td_gpu_lighting_mode==2?"AUTO":(td_gpu_lighting_mode?"GPU":"CPU"));td_console_print(text);
         sprintf(text,"GOD %d  NOTARGET %d  NOCLIP %d  VOXELS %d",ud.god,td_notarget,ud.clipping,td_voxels_enabled);td_console_print(text);return;
     }
+    if(!strcmp(name,"perf")){
+        if(!strcmp(arg,"dump")){td_perf_dump();td_console_print("Performance export: performance.csv in the game folder.");return;}
+        if(!strcmp(arg,"reset")){td_perf_reset();td_console_print("Frame timings reset.");return;}
+        if(!td_console_bool(arg,td_perf_enabled(),&value))return;
+        td_show_fps=value?2:1;td_perf_reset();td_settings_save();td_console_value("FRAME TIMINGS",value);return;
+    }
     if(!strcmp(name,"voxels")||!strcmp(name,"monsters")||!strcmp(name,"lights")||!strcmp(name,"mouselook")){
         int *target=!strcmp(name,"voxels")?&td_voxels_enabled:(!strcmp(name,"monsters")?&td_monsters_enabled:(!strcmp(name,"lights")?&td_lighting_enabled:&td_mouse_look));
         if(!td_console_bool(arg,*target,&value))return;
@@ -200,7 +208,7 @@ void td_console_verify(void)
     struct player_struct saved=ps[myconnectindex];spritetype player=sprite[saved.i];
     struct weaponhit saved_hit=hittype[saved.i];
     int saved_god=ud.god,saved_clip=ud.clipping,saved_notarget=td_notarget,saved_menu_id=current_menu,saved_ready_state=ready2send;
-    int saved_voxels=td_voxels_enabled,saved_bloom=td_bloom,saved_fps=td_fps_limit,saved_mouse=td_mouse_look;
+    int saved_voxels=td_voxels_enabled,saved_bloom=td_bloom,saved_fps=td_fps_limit,saved_mouse=td_mouse_look,saved_timings=td_show_fps;
     int errors=0,i,j,before,index=-1,original_lines;long distance,pause_clock;FILE *f;
     td_console_test_message(WM_KEYDOWN,VK_OEM_3,41L<<16);td_console_test_message(WM_CHAR,0xac,0);
     if(!td_console_open||!(ps[myconnectindex].gm&MODE_MENU)||ready2send)errors++;
@@ -227,6 +235,10 @@ void td_console_verify(void)
     td_console_test_command("bloom 101");if(td_bloom!=saved_bloom)errors++;
     td_console_test_command("bloom 75");if(td_bloom!=75)errors++;
     td_console_test_command("fps 144");if(td_fps_limit!=144)errors++;
+    td_console_test_command("perf on");if(!td_perf_enabled())errors++;
+    td_console_test_command("perf off");if(td_perf_enabled())errors++;
+    td_console_test_command("perf on");if(!td_perf_enabled())errors++;
+    td_show_fps=saved_timings;
     td_console_test_command("mouselook off");if(td_mouse_look)errors++;
     td_console_test_command("voxels on");if(td_voxels_available()&&!td_voxels_enabled)errors++;
     for(i=0;i<100;i++)td_console_test_message(WM_CHAR,'x',0);

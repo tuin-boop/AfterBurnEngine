@@ -38,7 +38,9 @@ desktop. 640×360 and 384×216 offer widescreen pixel-art rendering with GPU sca
 Native 4K rendering is substantially more expensive than those modes.
 
 F10 > Video and HUD also exposes VSync, frame limits (Unlimited, 60, 120, 144,
-165, 240, 360) and an FPS counter. VSync defaults off and frame limiting defaults
+165, 240, 360) and an FPS display (Off / FPS / Timings). Ctrl+F8 toggles the detailed
+CPU/GPU timings; see [frame tools and effects](MODERN-EFFECTS-AND-TIMINGS.md).
+VSync defaults off and frame limiting defaults
 to Unlimited. The previous forced VSync and unconditional per-frame Sleep(1)
 are removed. A QPC deadline pacer implements explicit limits. Rendering uses
 the fractional timer remainder for camera interpolation, while original game

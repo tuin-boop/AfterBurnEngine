@@ -21,6 +21,11 @@ The game project and executable are still named **TuinDuke Enhanced**.
   falloff. It follows mouse look and keeps the original texture detail.
 - Optional outdoor wind visuals: sparse drifting dust particles,
   gentle gusts, native world clipping and an F10 toggle. No added wind sound.
+- Optional wall impact dust, metal sparks and glass fragments, with bounded
+  cosmetic particles and native world clipping.
+- Smooth weapon position between game ticks, retaining original animation
+  images and weapon timing.
+- CPU/GPU frame timings, GPU wait measurements and a 256-frame CSV export.
 - Optional voxel replacements, original DEF mappings and checksum-matched
   maphacks. Models clip against foreground and solid level geometry.
 - **autoload/** voxel packs: drop in the original ZIP or extracted folder.
@@ -94,12 +99,14 @@ Pack assets remain unchanged and later starts reuse the import cache.
 - **F10:** video, HUD, mouse and effects options.
 - **F9 / Ctrl+L:** toggle texture lighting for comparison.
 - **F:** flashlight.
+- **Ctrl+F8:** detailed frame timings; console `perf dump` exports recent frames.
 - **Alt+Enter:** fullscreen/windowed.
 - **¬ / backtick:** console; **Tab:** command list.
 
 See [autoload instructions](docs/AUTOLOAD.txt), [voxel integration](docs/VOXELS.md),
 [flashlight](docs/FLASHLIGHT.md), [console](docs/CONSOLE.md),
 [outdoor wind](docs/OUTDOOR-WIND.md),
+[impacts, weapon motion and timings](docs/MODERN-EFFECTS-AND-TIMINGS.md),
 [artwork and HUD](docs/STEAM-ART-AND-VIDEO.md), and
 [blood styles](docs/RETRO-BLOOD.md).
 

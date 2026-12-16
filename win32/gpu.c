@@ -76,6 +76,7 @@ FN(void,GenQueries,(GLsizei,GLuint *));
 FN(void,DeleteQueries,(GLsizei,const GLuint *));
 FN(void,QueryCounter,(GLuint,GLenum));
 FN(void,GetQueryObjectui64v,(GLuint,GLenum,unsigned long long *));
+FN(void,GetQueryObjectiv,(GLuint,GLenum,GLint *));
 FN(void,MemoryBarrier,(unsigned long));
 static GLuint light_program,light_buffers[8];
 static long light_capacity[8];
@@ -190,6 +191,36 @@ static GLuint world_program,world_programs[20],world_buffers[9];
 static long world_capacity[9],world_uploaded,world_generation,world_bake_revision=-1;
 static void *world_output_map;static int world_output_requested,world_direct_upload;
 static GLuint world_queries[13];static int world_query_ready;
+static GLuint perf_queries[2];static int perf_query_ready,perf_query_pending;
+static unsigned long perf_query_frame;
+/* No query result is requested until the driver reports it ready. The world
+   renderer already reads its indexed output; these queries add no GPU wait. */
+static int world_perf_begin(void)
+{
+    GLint available=0;unsigned long long start,end;
+    if(!td_perf_enabled()||!td_perf_frame_id())return 0;
+    if(!perf_query_ready){
+        pGenQueries=entry("glGenQueries",0);pDeleteQueries=entry("glDeleteQueries",0);pQueryCounter=entry("glQueryCounter",0);
+        pGetQueryObjectui64v=entry("glGetQueryObjectui64v",0);pGetQueryObjectiv=entry("glGetQueryObjectiv",0);
+        if(!pGenQueries||!pDeleteQueries||!pQueryCounter||!pGetQueryObjectui64v||!pGetQueryObjectiv)return 0;
+        pGenQueries(2,perf_queries);perf_query_ready=1;
+    }
+    if(perf_query_pending){
+        pGetQueryObjectiv(perf_queries[1],0x8867,&available);if(!available)return 0;
+        pGetQueryObjectui64v(perf_queries[0],0x8866,&start);pGetQueryObjectui64v(perf_queries[1],0x8866,&end);
+        if(end>=start)td_perf_gpu_resolve(perf_query_frame,(double)(end-start)/1000000.0);perf_query_pending=0;
+    }
+    perf_query_frame=td_perf_frame_id();pQueryCounter(perf_queries[0],0x8e28);return 1;
+}
+static void world_perf_collect(int timed,double wait)
+{
+    GLint available=0;unsigned long long start,end;double ms=-1;
+    if(timed){
+        perf_query_pending=1;pGetQueryObjectiv(perf_queries[1],0x8867,&available);
+        if(available){pGetQueryObjectui64v(perf_queries[0],0x8866,&start);pGetQueryObjectui64v(perf_queries[1],0x8866,&end);perf_query_pending=0;if(end>=start)ms=(double)(end-start)/1000000.0;}
+    }
+    td_perf_gpu_sample(ms,wait);
+}
 static double world_gpu_phase[12];static unsigned long world_gpu_records;
 static void world_gpu_stamp(int index,int enabled){if(enabled)pQueryCounter(world_queries[index],0x8e28);}
 
@@ -252,7 +283,7 @@ static double world_phase_ms[5],world_read_detail[4],world_upload_parts[11];stat
 int td_gpu_world_draw(const TDWorldBatch *b)
 {
     const void *data[8];long size[8],pixels=b->pitch*b->height,i,capacity,read_bytes=((pixels+3)&~3L)+312;GLenum error;
-    double clock=world_clock(),stamp,final_start,part_start,upload_parts[11]={0};int timed;const unsigned char *read_data;
+    double clock=world_clock(),stamp,final_start,part_start,upload_parts[11]={0};int timed,perf_timed=0;const unsigned char *read_data;
     if(!td_gpu_world_available())return 0;
     timed=world_query_ready&&b->field_mode>=2&&b->light_count>0&&!b->audit;
     if(td_verifying&&getenv("TUINDUKE_TEST_GPU_WORLD_DISPATCH_FAIL"))return 0;
@@ -321,6 +352,7 @@ int td_gpu_world_draw(const TDWorldBatch *b)
     if(world_driver_calls>10){world_upload_records++;for(i=0;i<11;i++)world_upload_parts[i]+=upload_parts[i];}
     stamp=world_clock();world_phase_ms[0]+=stamp-clock;clock=stamp;
     if(world_output_map&&world_direct_upload)pMemoryBarrier(0x4000);
+    perf_timed=world_perf_begin();
     world_gpu_stamp(0,timed);
     world_select(0);world_dispatch((max(pixels,b->field_mode?262144:0)+63)/64);
     world_select(1);world_dispatch(b->command_count);world_gpu_stamp(1,timed);
@@ -382,6 +414,7 @@ int td_gpu_world_draw(const TDWorldBatch *b)
     world_select(7);world_dispatch((b->command_count+63)/64);world_gpu_stamp(11,timed);
     world_select(9);world_dispatch(((pixels+3)/4+63)/64);world_gpu_stamp(12,timed);
     world_select(19);world_dispatch(1);
+    if(perf_timed)pQueryCounter(perf_queries[1],0x8e28);
 #undef WORLD_UNIFORM
     stamp=world_clock();world_read_detail[0]+=stamp-clock;clock=stamp;
     if(world_output_map){
@@ -393,7 +426,7 @@ int td_gpu_world_draw(const TDWorldBatch *b)
     }else{
         pBindBuffer(0x90D2,world_buffers[5]);pGetBufferSubData(0x90D2,0,read_bytes,world_readback);pBindBuffer(0x90D2,0);pUseProgram(0);
     }
-    stamp=world_clock();world_read_detail[1]+=stamp-clock;clock=stamp;
+    stamp=world_clock();world_read_detail[1]+=stamp-clock;if(td_perf_enabled())world_perf_collect(perf_timed,stamp-clock);clock=stamp;
     if(td_verifying&&getenv("TUINDUKE_WORLD_AUDIT_PIXEL")){
         unsigned long trace[64];memcpy(trace,read_data+((pixels+3)&~3L),256);
         printf("World pixel trace:");for(i=0;i<44;i++)printf(" %lu",trace[i]);printf("\n");
@@ -446,6 +479,7 @@ void td_gpu_shutdown(void)
     int i;active=0;
     if(context){wglMakeCurrent(device,context);
         if(world_output_map&&pUnmapBuffer){pBindBuffer(0x90D2,world_buffers[5]);pUnmapBuffer(0x90D2);}world_output_map=NULL;world_output_requested=0;
+        if(perf_query_ready&&pDeleteQueries)pDeleteQueries(2,perf_queries);perf_query_ready=perf_query_pending=0;
         if(world_query_ready&&pDeleteQueries)pDeleteQueries(13,world_queries);memset(world_queries,0,sizeof(world_queries));world_query_ready=0;world_gpu_records=0;memset(world_gpu_phase,0,sizeof(world_gpu_phase));world_bake_revision=-1;
         for(i=0;i<20;i++)if(world_programs[i])pDeleteProgram(world_programs[i]);memset(world_programs,0,sizeof(world_programs));if(pDeleteBuffers)pDeleteBuffers(9,world_buffers);
         world_cache_initialized=world_cache_side=world_cache_tick=0;world_cache_old=-1;world_program=world_ready=world_tried=world_uploaded=world_generation=0;memset(world_buffers,0,sizeof(world_buffers));memset(world_capacity,0,sizeof(world_capacity));

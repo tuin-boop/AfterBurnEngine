@@ -1,5 +1,6 @@
 /* Locally owned Megaton artwork on original indexed Build tiles. GPL-2.0-or-later. */
 #include "duke3d.h"
+#include "weapon-motion.inc"
 typedef struct {short w,h,left,top,right,bottom;long flags;unsigned char *pixels;} TDAsset;
 static TDAsset assets[MAXTILES];
 static void td_hud_fit_audit(void);

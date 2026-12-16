@@ -11,6 +11,7 @@ int td_gpu_world_mode=0;
 int td_fluid_monsters=1;
 int td_flashlight_enabled;
 int td_wind_enabled=1;
+int td_smooth_weapons=1,td_impact_effects=1;
 int td_light_loading;
 static int video_selected;
 static int mouse_selected;
@@ -64,7 +65,7 @@ void td_settings_load(void) {
     td_fullscreen=GetPrivateProfileInt("Display","Fullscreen",1,".\\TuinDukeEnhanced.ini")!=0;
     td_vsync=GetPrivateProfileInt("Display","VSync",0,".\\TuinDukeEnhanced.ini")!=0;
     td_fps_limit=max(0,min(1000,GetPrivateProfileInt("Display","FPSLimit",0,".\\TuinDukeEnhanced.ini")));
-    td_show_fps=GetPrivateProfileInt("Display","ShowFPS",1,".\\TuinDukeEnhanced.ini")!=0;
+    td_show_fps=max(0,min(2,GetPrivateProfileInt("Display","ShowFPS",1,".\\TuinDukeEnhanced.ini")));
     legacy_filter=max(0,min(4,GetPrivateProfileInt("Display","XBRZ",0,".\\TuinDukeEnhanced.ini")));
     td_xbrz=max(0,min(4,GetPrivateProfileInt("Display","PixelFilter",legacy_filter>1?legacy_filter-1:legacy_filter,".\\TuinDukeEnhanced.ini")));
     td_texture_filter=GetPrivateProfileInt("Display","TextureFilter",0,".\\TuinDukeEnhanced.ini")!=0;
@@ -82,6 +83,8 @@ void td_settings_load(void) {
     td_light_intensity=max(25,min(200,GetPrivateProfileInt("Lighting","Intensity",100,".\\TuinDukeEnhanced.ini")));
     td_monsters_enabled=GetPrivateProfileInt("Game","Monsters",1,".\\TuinDukeEnhanced.ini")!=0;
     td_fluid_monsters=GetPrivateProfileInt("Game","FluidMonsters",1,".\\TuinDukeEnhanced.ini")!=0;
+    td_smooth_weapons=GetPrivateProfileInt("Display","SmoothWeapons",1,".\\TuinDukeEnhanced.ini")!=0;
+    td_impact_effects=GetPrivateProfileInt("Effects","ImpactEffects",1,".\\TuinDukeEnhanced.ini")!=0;
     td_wind_enabled=GetPrivateProfileInt("Effects","OutdoorWind",1,".\\TuinDukeEnhanced.ini")!=0;
     td_bloom=max(0,min(100,GetPrivateProfileInt("Lighting","Bloom",40,".\\TuinDukeEnhanced.ini")));
     td_light_bleed=max(50,min(200,GetPrivateProfileInt("Lighting","Bleed",125,".\\TuinDukeEnhanced.ini")));
@@ -94,6 +97,9 @@ void td_settings_load(void) {
     td_mouse_invert=GetPrivateProfileInt("Mouse","InvertY",0,".\\TuinDukeEnhanced.ini")!=0;
     if(td_verifying) {
         if(getenv("TUINDUKE_TEST_FLUID_MONSTERS"))td_fluid_monsters=atoi(getenv("TUINDUKE_TEST_FLUID_MONSTERS"))!=0;
+        if(getenv("TUINDUKE_TEST_PERF"))td_show_fps=atoi(getenv("TUINDUKE_TEST_PERF"))?2:0;
+        if(getenv("TUINDUKE_TEST_SMOOTH_WEAPONS"))td_smooth_weapons=atoi(getenv("TUINDUKE_TEST_SMOOTH_WEAPONS"))!=0;
+        if(getenv("TUINDUKE_TEST_IMPACTS"))td_impact_effects=atoi(getenv("TUINDUKE_TEST_IMPACTS"))!=0;
         if(getenv("TUINDUKE_TEST_WIND"))td_wind_enabled=atoi(getenv("TUINDUKE_TEST_WIND"))!=0;
         td_gpu_world_mode=getenv("TUINDUKE_TEST_GPU_WORLD")?max(0,min(2,atoi(getenv("TUINDUKE_TEST_GPU_WORLD")))):0;
         if(getenv("TUINDUKE_TEST_GPU_LIGHTS"))td_gpu_lighting_mode=max(0,min(2,atoi(getenv("TUINDUKE_TEST_GPU_LIGHTS"))));
@@ -137,6 +143,8 @@ void td_settings_save(void) {
     save_number("Game","Monsters",td_monsters_enabled);
     save_number("Game","FluidMonsters",td_fluid_monsters);
     save_number("Effects","OutdoorWind",td_wind_enabled);
+    save_number("Display","SmoothWeapons",td_smooth_weapons);
+    save_number("Effects","ImpactEffects",td_impact_effects);
     save_number("Lighting","Bloom",td_bloom);save_number("Lighting","Bleed",td_light_bleed);
     save_number("Lighting","ColorBleed",td_color_bleed);
     save_number("Lighting","Device",td_gpu_lighting_mode);
@@ -155,7 +163,8 @@ void td_toggle_lighting(void) {
 void td_overlay(void) {
     static DWORD start;static int frames,fps;DWORD now=GetTickCount();char text[40];
     frames++;if(!start)start=now;if(now-start>=500){fps=(int)(frames*1000/(now-start));frames=0;start=now;}
-    if(td_show_fps&&!td_verifying){sprintf(text,"%d FPS",fps);minitext(8,5,text,0,26);}
+    if(td_show_fps==2)td_perf_draw();
+    if(td_show_fps==1&&!td_verifying){sprintf(text,"%d FPS",fps);minitext(8,5,text,0,26);}
     if(GetTickCount()<notification_until)gametext(160,28,notification,0,2+8+16);
     td_console_draw();
 }
@@ -233,16 +242,16 @@ void td_options_draw(void) {
 void td_video_options_draw(void)
 {
     int i,change=0,index=0;char text[80];char *filters[5]={"OFF","XBRZ 2X","XBRZ 3X","XBRZ 4X","HQ4X"};int limits[7]={0,60,120,144,165,240,360};
-    char *names[13]={"VSYNC","FRAME LIMIT","SHOW FPS","HUD STYLE","ART FILTER","SCREEN FILTER","WORLD RENDERER","VOXELS","BLOOD STYLE","EXPLOSION CORPSE GIBS","FLUID MONSTER WALK","OUTDOOR WIND","BACK"};
+    char *names[15]={"VSYNC","FRAME LIMIT","FPS DISPLAY","HUD STYLE","ART FILTER","SCREEN FILTER","WORLD RENDERER","VOXELS","BLOOD STYLE","EXPLOSION CORPSE GIBS","FLUID MONSTER WALK","OUTDOOR WIND","SMOOTH WEAPON MOTION","IMPACT EFFECTS","BACK"};
     if(key(sc_Escape)){cmenu(200);return;}
-    if(key(sc_UpArrow))video_selected=(video_selected+12)%13;
-    if(key(sc_DownArrow))video_selected=(video_selected+1)%13;
+    if(key(sc_UpArrow))video_selected=(video_selected+14)%15;
+    if(key(sc_DownArrow))video_selected=(video_selected+1)%15;
     if(key(sc_LeftArrow))change=-1;
     if(key(sc_RightArrow)||key(sc_Return)||key(sc_kpad_Enter))change=1;
     if(change){switch(video_selected){
         case 0:td_vsync=!td_vsync;break;
         case 1:for(i=0;i<7;i++)if(limits[i]==td_fps_limit)index=i;td_fps_limit=limits[(index+change+7)%7];break;
-        case 2:td_show_fps=!td_show_fps;break;
+        case 2:td_show_fps=(td_show_fps+change+3)%3;break;
         case 3:td_compact_hud=!td_compact_hud;ud.screen_size=td_compact_hud?4:8;vscrn();pub=pus=NUMPAGES;break;
         case 4:td_texture_filter=!td_texture_filter;pub=pus=NUMPAGES;td_notify(td_texture_filter?"HQ4X SOURCE ART ON":"ORIGINAL SOURCE ART");break;
         case 5:td_xbrz=(td_xbrz+change+5)%5;if(td_xbrz&&!td_gpu_active())td_notify("FILTER NEEDS GPU PRESENTATION");else{sprintf(text,"PIXEL FILTER: %s",filters[td_xbrz]);td_notify(text);}break;
@@ -252,15 +261,17 @@ void td_video_options_draw(void)
         case 9:td_blood_corpse_gibs=!td_blood_corpse_gibs;break;
         case 10:td_fluid_monsters=!td_fluid_monsters;break;
         case 11:td_wind_enabled=!td_wind_enabled;break;
-        case 12:cmenu(200);return;
+        case 12:td_smooth_weapons=!td_smooth_weapons;td_weapon_level();break;
+        case 13:td_impact_effects=!td_impact_effects;td_impact_level();break;
+        case 14:cmenu(200);return;
     }td_settings_save();}
     clearallviews(0);rotatesprite(160<<16,100<<16,65536,0,MENUSCREEN,20,0,74,0,0,xdim-1,ydim-1);
     menutext(160,20,0,0,"VIDEO HUD AND EFFECTS");
-    for(i=0;i<13;i++){
-        gametext(24,33+i*10,names[i],i==video_selected?0:10,26);text[0]=0;
+    for(i=0;i<15;i++){
+        gametext(24,33+i*9,names[i],i==video_selected?0:10,26);text[0]=0;
         if(i==0)strcpy(text,td_vsync?"ON":"OFF");
         if(i==1){if(td_fps_limit)sprintf(text,"%d FPS",td_fps_limit);else strcpy(text,"UNLIMITED");}
-        if(i==2)strcpy(text,td_show_fps?"ON":"OFF");
+        if(i==2)strcpy(text,td_show_fps==2?"TIMINGS":td_show_fps?"FPS":"OFF");
         if(i==3)strcpy(text,td_compact_hud?"COMPACT":"CLASSIC");
         if(i==4)strcpy(text,td_texture_filter?"HQ4X":"OFF");
         if(i==5)strcpy(text,td_xbrz&&!td_gpu_active()?"GPU NEEDED":filters[td_xbrz]);
@@ -270,10 +281,12 @@ void td_video_options_draw(void)
         if(i==9)strcpy(text,td_blood_corpse_gibs?"ON":"OFF");
         if(i==10)strcpy(text,td_fluid_monsters?"ON":"OFF");
         if(i==11)strcpy(text,td_wind_enabled?"ON":"OFF");
-        if(text[0])gametext(215,33+i*10,text,i==video_selected?0:10,26);
+        if(i==12)strcpy(text,td_smooth_weapons?"ON":"OFF");
+        if(i==13)strcpy(text,td_impact_effects?"ON":"OFF");
+        if(text[0])gametext(215,33+i*9,text,i==video_selected?0:10,26);
     }
-    gametext(160,166,"ART: SOURCE TEXTURES  SCREEN: FINAL IMAGE",0,26);
-    gametext(160,180,"TURN BOTH OFF FOR THE ORIGINAL ART",10,26);
+    gametext(160,173,"CTRL-F8: FRAME TIMINGS  CONSOLE: PERF DUMP",0,26);
+    gametext(160,185,"ART: SOURCE TEXTURES  SCREEN: FINAL IMAGE",10,26);
 }
 void td_verify_video_options(void)
 {
@@ -285,7 +298,7 @@ void td_verify_video_options(void)
     selected=4;for(i=1;i<=9;i++){KB_KeyDown[sc_RightArrow]=1;td_options_draw();if(td_color_bleed!=(color+i*25)%225)errors++;}
     KB_KeyDown[sc_LeftArrow]=1;td_options_draw();KB_KeyDown[sc_RightArrow]=1;td_options_draw();if(td_color_bleed!=color)errors++;
     td_color_bleed=color;selected=light_selected;
-    video_selected=0;KB_ClearKeysDown();KB_KeyDown[sc_UpArrow]=1;td_video_options_draw();if(video_selected!=12)errors++;
+    video_selected=0;KB_ClearKeysDown();KB_KeyDown[sc_UpArrow]=1;td_video_options_draw();if(video_selected!=14)errors++;
     KB_KeyDown[sc_DownArrow]=1;td_video_options_draw();if(video_selected!=0)errors++;
     {int art=td_texture_filter;video_selected=4;KB_ClearKeysDown();KB_KeyDown[sc_RightArrow]=1;td_video_options_draw();if(td_texture_filter==art)errors++;KB_KeyDown[sc_LeftArrow]=1;td_video_options_draw();if(td_texture_filter!=art)errors++;}
     {int world=td_gpu_world_mode;video_selected=6;KB_ClearKeysDown();for(i=1;i<=3;i++){KB_KeyDown[sc_RightArrow]=1;td_video_options_draw();if(td_gpu_world_mode!=(world+i)%3)errors++;}td_gpu_world_mode=world;}
@@ -299,10 +312,14 @@ void td_verify_video_options(void)
      video_selected=9;KB_KeyDown[sc_RightArrow]=1;td_video_options_draw();if(td_blood_corpse_gibs==gibs)errors++;KB_KeyDown[sc_LeftArrow]=1;td_video_options_draw();if(td_blood_corpse_gibs!=gibs)errors++;}
     {int fluid=td_fluid_monsters;video_selected=10;KB_ClearKeysDown();KB_KeyDown[sc_RightArrow]=1;td_video_options_draw();if(td_fluid_monsters==fluid)errors++;KB_KeyDown[sc_LeftArrow]=1;td_video_options_draw();if(td_fluid_monsters!=fluid)errors++;}
     {int wind=td_wind_enabled;video_selected=11;KB_ClearKeysDown();KB_KeyDown[sc_RightArrow]=1;td_video_options_draw();if(td_wind_enabled==wind)errors++;KB_KeyDown[sc_LeftArrow]=1;td_video_options_draw();if(td_wind_enabled!=wind)errors++;}
-    video_selected=12;KB_KeyDown[sc_Return]=1;td_video_options_draw();if(current_menu!=200)errors++;
+    {int motion=td_smooth_weapons,impact=td_impact_effects,fps=td_show_fps;
+     video_selected=12;KB_ClearKeysDown();KB_KeyDown[sc_RightArrow]=1;td_video_options_draw();if(td_smooth_weapons==motion)errors++;KB_KeyDown[sc_LeftArrow]=1;td_video_options_draw();if(td_smooth_weapons!=motion)errors++;
+     video_selected=13;KB_KeyDown[sc_RightArrow]=1;td_video_options_draw();if(td_impact_effects==impact)errors++;KB_KeyDown[sc_LeftArrow]=1;td_video_options_draw();if(td_impact_effects!=impact)errors++;
+     video_selected=2;for(i=1;i<=3;i++){KB_KeyDown[sc_RightArrow]=1;td_video_options_draw();if(td_show_fps!=(fps+i)%3)errors++;}}
+    video_selected=14;KB_KeyDown[sc_Return]=1;td_video_options_draw();if(current_menu!=200)errors++;
     td_xbrz=saved;video_selected=selection;cmenu(menu);KB_ClearKeysDown();pub=pus=NUMPAGES;
     strcpy(notification,saved_notification);notification_until=saved_until;
-    f=fopen("video-options-check.txt","w");if(f){fprintf(f,"lighting_rows_checked=16\nlighting_device_choices_checked=3\ncolor_bleed_choices_checked=9\nart_toggles_checked=2\nvideo_rows_checked=13\nwind_toggles_checked=2\nfluid_walk_toggles_checked=2\nblood_styles_checked=3\ncorpse_gib_toggles_checked=2\nvoxel_toggles_checked=2\nworld_renderer_choices_checked=3\nscreen_choices_checked=5\nxbrz_toggle_and_back_errors=%d\n",errors);fclose(f);}if(errors)exit(2);
+    f=fopen("video-options-check.txt","w");if(f){fprintf(f,"lighting_rows_checked=16\nlighting_device_choices_checked=3\ncolor_bleed_choices_checked=9\nart_toggles_checked=2\nvideo_rows_checked=15\nsmooth_weapon_toggles_checked=2\nimpact_toggles_checked=2\nfps_modes_checked=3\nwind_toggles_checked=2\nfluid_walk_toggles_checked=2\nblood_styles_checked=3\ncorpse_gib_toggles_checked=2\nvoxel_toggles_checked=2\nworld_renderer_choices_checked=3\nscreen_choices_checked=5\nxbrz_toggle_and_back_errors=%d\n",errors);fclose(f);}if(errors)exit(2);
 }
 void td_mouse_options_draw(void)
 {
@@ -345,7 +362,7 @@ void td_level_ready(void) {
     int i,enabled=td_monsters_enabled,count=0,errors=0,zero_health=0;FILE *f;
     memset(hidden,0,sizeof(hidden));hidden_count=0;td_reset_transient_lights();
     td_blood_level();
-    td_wind_level();
+    td_wind_level();td_impact_level();td_weapon_level();
     td_engine_volume_reset();
     td_voxels_level();
     if(td_verifying&&getenv("TUINDUKE_TEST_MONSTER_TOGGLE")) {

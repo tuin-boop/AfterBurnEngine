@@ -22,6 +22,9 @@ and Delete edit the line; Page Up/Down scroll the 128-line output history.
 | `bleed 50..200` | Light reach |
 | `colorbleed 0..200` | Colored spill strength |
 | `fps 0..1000` | Frame cap; zero is unlimited |
+| `perf on/off` | Detailed CPU/GPU timing overlay; also Ctrl+F8 |
+| `perf dump` | Export up to 256 frames to performance.csv beside the EXE |
+| `perf reset` | Clear the timing history |
 | `renderer cpu/gpu/auto` | World renderer |
 | `lighting cpu/gpu/auto` | Lighting device |
 | `mouselook on/off` | Mouse look |
@@ -39,7 +42,7 @@ original save format is unchanged.
 
 `tools/verify-console.ps1` exercises real Win32 key/character routing in a hidden,
 bounded native game: the physical key plus ¬ must toggle only once, Tab must list
-19 commands, cheats must change real game state, enemy targeting/shooting must be
+the command list, cheats must change real game state, enemy targeting/shooting must be
 blocked, and history/editing bounds and clock pause must hold. It restores test
 state and protects saves/settings. A normal-clock run verifies pausing outside
 the frozen lighting harness. Artifacts: `console-final-check.txt`,

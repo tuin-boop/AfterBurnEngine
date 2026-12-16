@@ -145,13 +145,17 @@ static long td_profile_frames;
 static LARGE_INTEGER td_scope_start[9];
 static LONGLONG td_scope_elapsed[9];
 static unsigned long td_scope_count[9];
+
+#include "performance.inc"
 void td_profile_scope(int section,int begin)
 {
     LARGE_INTEGER now;int trace=td_verifying&&getenv("TUINDUKE_FLASHLIGHT_PROFILE")!=NULL;
-    if(!td_verifying||!td_verification_ready||(!trace&&td_framecount<=10)||section<0||section>=9)return;
+    int verify=td_verifying&&td_verification_ready&&(trace||td_framecount>10);
+    if((!verify&&!td_perf_enabled())||section<0||section>=9)return;
     QueryPerformanceCounter(&now);
     if(begin)td_scope_start[section]=now;
-    else {td_scope_elapsed[section]+=now.QuadPart-td_scope_start[section].QuadPart;td_scope_count[section]++;
+    else {td_perf_scope(section,(double)(now.QuadPart-td_scope_start[section].QuadPart)*1000.0/td_frequency.QuadPart);
+        if(verify){td_scope_elapsed[section]+=now.QuadPart-td_scope_start[section].QuadPart;td_scope_count[section]++;}
         if(trace&&(section==0||section==1||section==5)){printf("Flashlight profile frame=%ld section=%d ms=%.4f\n",td_framecount,section,(double)(now.QuadPart-td_scope_start[section].QuadPart)*1000.0/td_frequency.QuadPart);fflush(stdout);}
     }
 }
@@ -168,6 +172,7 @@ static void td_interval_report(FILE *f,const char *label,double *values,long cou
     fprintf(f,"%s_frames=%ld\n%s_interval_ms=%.4f\n%s_p99_ms=%.4f\n%s_worst_ms=%.4f\n",label,count,label,sum/count,label,values[rank],label,values[count-1]);
 }
 void td_frame_begin(void){
+    td_perf_begin();
     td_watch_start();td_progress=GetTickCount();td_watch_stage="frame preparation";
     if(td_verifying&&getenv("TUINDUKE_TIMER_AUDIT")){static int done;if(!done){done=1;td_timer_verify();}}
     if(td_verifying&&getenv("TUINDUKE_TEST_HANG_DIAGNOSTIC")&&atoi(getenv("TUINDUKE_TEST_HANG_DIAGNOSTIC"))==1&&td_framecount==4)Sleep(11500);
@@ -218,7 +223,8 @@ void td_frame_begin(void){
     if(td_verifying&&td_verification_ready&&getenv("TUINDUKE_WALK_AUDIT")){static int done;if(!done){done=1;td_verify_monster_walk();}}
     if(td_verifying&&td_verification_ready&&getenv("TUINDUKE_BLOOD_AUDIT")){static int done;if(!done){done=1;td_blood_verify();}}
     if(td_verifying&&td_verification_ready)td_blood_camera_verify(td_framecount);
-    td_blood_combat_verify();td_watch_stage="blood simulation";td_blood_tick();td_wind_tick();
+    td_blood_combat_verify();td_watch_stage="blood simulation";td_blood_tick();td_wind_tick();td_impact_tick();
+    if(td_verifying&&td_verification_ready&&getenv("TUINDUKE_MODERN_AUDIT")){static int done;if(!done){done=1;td_weapon_verify();td_impact_verify();}}
     if(td_verifying&&td_verification_ready&&getenv("TUINDUKE_WIND_AUDIT")){static int done;if(!done){done=1;td_wind_verify();}}
     td_watch_stage="security feeds";td_security_update();td_watch_stage="world rendering";
     if(td_verifying&&td_verification_ready&&getenv("TUINDUKE_TEST_LEDGE_SWEEP")){
@@ -335,6 +341,10 @@ static LRESULT CALLBACK td_proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp)
         if(td_light_loading&&(wp==VK_F9||wp==VK_F10||(wp=='L'&&(GetKeyState(VK_CONTROL)&0x8000))))return 0;
         if(wp==VK_F4&&(lp&(1L<<29))){SendMessage(hwnd,WM_CLOSE,0,0);return 0;}
         if(td_console_key((unsigned)wp,(long)lp))return 0;
+        if(wp==VK_F8&&(GetKeyState(VK_CONTROL)&0x8000)&&!td_light_loading){
+            if(!(lp&(1L<<30))){td_show_fps=td_show_fps==2?1:2;td_perf_reset();td_settings_save();}
+            return 0;
+        }
         if(wp=='F'&&!td_light_loading&&(ps[0].gm&MODE_GAME)&&!(ps[0].gm&(MODE_MENU|MODE_TYPE))){
             if(!(lp&(1L<<30))){td_flashlight_enabled=!td_flashlight_enabled;td_notify(td_flashlight_enabled?"FLASHLIGHT ON":"FLASHLIGHT OFF");}
             return 0;
@@ -692,6 +702,7 @@ void td_present(void)
         BitBlt(dc,0,0,rect.right,rect.bottom,td_back_dc,0,0,SRCCOPY);ReleaseDC(td_window,dc);
         if(td_vsync&&td_dwm_flush&&td_focused&&!td_verifying)td_dwm_flush();
     }
+    if(td_perf_enabled()&&td_render_begin.QuadPart){LARGE_INTEGER finished;QueryPerformanceCounter(&finished);td_perf_finish((double)(render_end.QuadPart-td_render_begin.QuadPart)*1000.0/td_frequency.QuadPart,(double)(finished.QuadPart-render_end.QuadPart)*1000.0/td_frequency.QuadPart);}
     if(ps[0].gm&MODE_GAME)td_framecount++;
     if(td_verifying&&td_verification_ready&&getenv("TUINDUKE_TEST_FRAME_HASH")){
         static FILE *hashes;unsigned long hash=2166136261UL;long offset;
@@ -711,7 +722,8 @@ void td_present(void)
         td_voxels_report();
         td_security_report();
         td_blood_report();
-        td_wind_report();
+        td_wind_report();td_impact_report();td_weapon_report();
+        if(td_perf_enabled())td_perf_dump();
         {int section;for(section=0;section<9;section++)printf("Render section %d: calls=%lu ms_per_frame=%.4f\n",section,td_scope_count[section],(double)td_scope_elapsed[section]*1000.0/td_frequency.QuadPart/max(1L,td_profile_frames));}
         printf("Slope lookup bounds: min=%ld max=%ld formerly_outside_2048=%ld\n",td_slope_min,td_slope_max,td_slope_old_overflows);
         f=fopen("playable-smoke.txt","w");if(f){fprintf(f,"Presented %d original engine frames; mode %ld x %ld; player mode %ld\n",td_framecount,xres,yres,(long)ps[0].gm);

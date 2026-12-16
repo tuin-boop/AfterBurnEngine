@@ -450,12 +450,16 @@ $spawnReturn = $spawnCode.LastIndexOf('    return i;')
 if($spawnReturn -lt 0){throw 'Original spawn return not found.'}
 $spawnCode = $spawnCode.Insert($spawnReturn,"    if(j>=0){td_explosion_spawn(i);td_blood_explosion(i,j);}`r`n")
 $game = $game.Substring(0,$spawnStart)+$spawnCode+$game.Substring($spawnEnd)
-$game=$game.Replace('drawmasks();','td_blood_render(); td_wind_render(); td_profile_scope(5,1);drawmasks();td_profile_scope(5,0);')
+$game=$game.Replace('drawmasks();','td_blood_render(); td_impact_render(); td_wind_render(); td_profile_scope(5,1);drawmasks();td_profile_scope(5,0);')
 $game=$game.Replace('    updateinterpolations();', '    updateinterpolations(); td_monster_motion_tick();')
 $motionHook="        sect = s->sectnum;`r`n        t1 = T2;t3 = T4;t4 = T5;"
 if(-not $game.Contains($motionHook)){throw 'Monster presentation interpolation hook missing'}
 $game=$game.Replace($motionHook,"        td_monster_motion_render(t,smoothratio);`r`n"+$motionHook)
-$game=$game.Replace('displayweapon(screenpeek);','td_profile_scope(7,1);displayweapon(screenpeek);td_profile_scope(7,0);')
+$game=$game.Replace('displayweapon(screenpeek);','td_profile_scope(7,1);td_weapon_begin(screenpeek,smoothratio);displayweapon(screenpeek);td_weapon_end();td_profile_scope(7,0);')
+$weaponHelpersStart=$game.IndexOf('void myos(');$weaponHelpersEnd=$game.IndexOf('void invennum(',$weaponHelpersStart)
+if($weaponHelpersStart -lt 0 -or $weaponHelpersEnd -lt 0){throw 'Weapon drawing helpers missing'}
+$weaponHelpers=$game.Substring($weaponHelpersStart,$weaponHelpersEnd-$weaponHelpersStart).Replace('rotatesprite(','td_weapon_sprite(')
+$game=$game.Remove($weaponHelpersStart,$weaponHelpersEnd-$weaponHelpersStart).Insert($weaponHelpersStart,$weaponHelpers)
 $game=$game.Replace('coolgaugetext(screenpeek);','td_profile_scope(8,1);coolgaugetext(screenpeek);td_profile_scope(8,0);')
 $game=$game.Replace('void displayrest(long smoothratio)','void td_classic_displayrest(long smoothratio)')
 $game="void td_classic_displayrest(long);void displayrest(long ratio){td_profile_scope(6,1);td_classic_displayrest(ratio);td_profile_scope(6,0);}`r`n"+$game
@@ -516,11 +520,15 @@ void checkhitsprite(short i,short sn){td_blood_hit(i,sn);td_classic_checkhitspri
 void td_classic_checkhitsprite(short i,short sn)
 '@
 $sector=$sector.Replace('void checkhitsprite(short i,short sn)',$hitWrapper)
+$wallHit='void checkhitwall(short spr,short dawallnum,long x,long y,long z,short atwith)'
+if(-not $sector.Contains($wallHit)){throw 'Wall impact hook missing'}
+$sector=$sector.Replace($wallHit,"void td_classic_checkhitwall(short,short,long,long,long,short);`r`n"+$wallHit+"{td_impact_wall(spr,dawallnum,x,y,z,atwith);td_classic_checkhitwall(spr,dawallnum,x,y,z,atwith);}`r`nvoid td_classic_checkhitwall(short spr,short dawallnum,long x,long y,long z,short atwith)")
 $sector=$sector.Replace('short findplayer(spritetype *s,long *d)','short td_original_findplayer(spritetype *s,long *d)')
 $sector=$sector.Replace('xyzmirror(OW,PN);','td_security_refresh(i,OW,PN);')
 Set-Content -LiteralPath (Join-Path $generated 'SECTOR.C') -Value $sector -Encoding Ascii
 $player=Get-Content -LiteralPath (Join-Path $generated 'PLAYER.C') -Raw
 $player=$player.Replace('void shoot(short i,short atwith)','void td_original_shoot(short i,short atwith)')
+$player=$player.Replace('    displayloogie(snum);','    td_weapon_end(); displayloogie(snum);')
 Set-Content -LiteralPath (Join-Path $generated 'PLAYER.C') -Value $player -Encoding Ascii
 $gamedef=Get-Content -LiteralPath (Join-Path $generated 'GAMEDEF.C') -Raw
 $moveStart=$gamedef.IndexOf('void move(void)')
