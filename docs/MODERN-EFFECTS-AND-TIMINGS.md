@@ -1,8 +1,8 @@
-# Impact effects, weapon motion and frame timings
+# Impact effects and frame timings
 
-F10 > Video and HUD includes **Impact Effects** and **Smooth Weapon Motion**.
-Both default on and can be disabled independently. They persist as
-`[Effects] ImpactEffects` and `[Display] SmoothWeapons` (0/1).
+F10 > Video and HUD includes **Impact Effects**, enabled by default and
+persisted as `[Effects] ImpactEffects` (0/1). Weapon motion uses the original
+Duke drawing path; the experimental smoothing option has been removed.
 
 ## Impacts
 
@@ -18,17 +18,6 @@ Particles step at 30 Hz with interpolated drawing, reject blocked paths and
 expire within a second. They use the normal Build masked-sprite sorting and
 world clipping. Artwork occupies reserved local tiles 6112–6123; wind uses
 6110–6111. Custom ART packs using these IDs need different allocations.
-
-## Weapon motion
-
-The native weapon drawing routine runs once. Its multipart draw commands share
-an interpolated base translation, including subpixel coordinates between game
-ticks. Original pose images, firing/reload timing, ammo, damage and randomness
-remain unchanged. This smooths position; it does not invent animation frames.
-
-Weapon switches, large position jumps, hidden views and level/save changes reset
-the history. Screen overlays such as the enemy slime draw after the weapon.
-Disabling the setting uses the original direct draw calls.
 
 ## Performance tools
 
@@ -70,7 +59,7 @@ Build an isolated runtime with `tools/build-benchmark-runtime.ps1`, then run
 `tools/verify-modernization.ps1`. This investigation uses the local TEST7 save
 in slot 7, which is not distributed. The checks cover native material-hit
 bursts, collision/expiry, actor-slot and gameplay-RNG preservation,
-fractional weapon motion and its bypass, options, console commands,
+options, console commands,
 asynchronous GPU timings, CPU drawing and native combat/audio.
 
 An additional real wall-firing run produced 50 dust particles and 1,872 draws.

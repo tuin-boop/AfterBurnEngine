@@ -23,8 +23,6 @@ The game project and executable are still named **TuinDuke Enhanced**.
   gentle gusts, native world clipping and an F10 toggle. No added wind sound.
 - Optional wall impact dust, metal sparks and glass fragments, with bounded
   cosmetic particles and native world clipping.
-- Smooth weapon position between game ticks, retaining original animation
-  images and weapon timing.
 - CPU/GPU frame timings, GPU wait measurements and a 256-frame CSV export.
 - Optional voxel replacements, original DEF mappings and checksum-matched
   maphacks. Models clip against foreground and solid level geometry.
@@ -106,7 +104,7 @@ Pack assets remain unchanged and later starts reuse the import cache.
 See [autoload instructions](docs/AUTOLOAD.txt), [voxel integration](docs/VOXELS.md),
 [flashlight](docs/FLASHLIGHT.md), [console](docs/CONSOLE.md),
 [outdoor wind](docs/OUTDOOR-WIND.md),
-[impacts, weapon motion and timings](docs/MODERN-EFFECTS-AND-TIMINGS.md),
+[impacts and timings](docs/MODERN-EFFECTS-AND-TIMINGS.md),
 [artwork and HUD](docs/STEAM-ART-AND-VIDEO.md), and
 [blood styles](docs/RETRO-BLOOD.md).
 
