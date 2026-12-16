@@ -21,6 +21,8 @@ void __cdecl tdms_xyzmirror(short,short);
 void __cdecl tdms_resettimevars(void);
 short __cdecl tdms_spawn(short,short);
 void __cdecl tdms_loadtile(short);
+int __cdecl tdms_light_circuits(short *,int);
+int __cdecl tdms_light_test(int,int);
 int __cdecl tdms_cansee(long,long,long,short,long,long,long,short);
 int __cdecl tdms_inside(long,long,short);
 void __cdecl tdms_getzsofslope(short,long,long,long *,long *);

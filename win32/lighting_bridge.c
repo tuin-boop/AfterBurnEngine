@@ -24,6 +24,43 @@ void __cdecl tdms_xyzmirror(short i,short tile){xyzmirror(i,tile);}
 void __cdecl tdms_resettimevars(void){resettimevars();}
 short __cdecl tdms_spawn(short i,short tile){return spawn(i,tile);}
 void __cdecl tdms_loadtile(short tile){loadtile(tile);}
+/* Retain authored circuit metadata even when a destroyed SE12 has disappeared
+   from a loaded save. Read the original map without changing the live board. */
+int __cdecl tdms_light_circuits(short *out,int capacity)
+{
+    static sectortype original[MAXSECTORS];short count,walls,actors;long version;int fd,i,sect,kind,found=0;char *name;spritetype item;
+    memset(out,0,capacity*4*sizeof(short));
+    name=boardfilename[0]&&ud.level_number==7&&ud.volume_number==0?boardfilename:level_file_names[ud.volume_number*11+ud.level_number];
+    fd=kopen4load(name,0);if(fd<0)return 0;
+    if(kread(fd,&version,4)!=4||version!=7)goto done;
+    klseek(fd,20,SEEK_SET);if(kread(fd,&count,2)!=2||count<=0||count>MAXSECTORS||count>capacity)goto done;
+    if(kread(fd,original,count*sizeof(sectortype))!=count*sizeof(sectortype))goto done;
+    if(kread(fd,&walls,2)!=2||walls<0||walls>MAXWALLS)goto done;
+    klseek(fd,(long)walls*sizeof(walltype),SEEK_CUR);
+    if(kread(fd,&actors,2)!=2||actors<0||actors>MAXSPRITES)goto done;
+    for(i=0;i<actors;i++){
+        if(kread(fd,&item,sizeof(item))!=sizeof(item))break;sect=item.sectnum;kind=item.lotag;
+        if(item.picnum!=SECTOREFFECTOR||sect<0||sect>=count||(kind!=3&&kind!=4&&kind!=8&&kind!=9&&kind!=12))continue;
+        if(out[sect*4]==12&&kind!=12)continue;
+        out[sect*4]=(short)kind;out[sect*4+1]=item.shade;out[sect*4+2]=original[sect].floorshade;out[sect*4+3]=original[sect].ceilingshade;found++;
+    }
+done:kclose(fd);return found;
+}
+int __cdecl tdms_light_test(int action,int index)
+{
+    int i;long x,y,z;walltype *a,*b;
+    if(!td_verifying)return 0;
+    switch(action){
+    case 0:return checkhitswitch(0,index,1);
+    case 1:for(i=0;i<64;i++)moveeffectors();return 1;
+    case 2:return checkhitceiling((short)index);
+    case 3:a=&wall[index];b=&wall[a->point2];x=(a->x+b->x)/2;y=(a->y+b->y)/2;z=ps[0].posz;checkhitwall(ps[0].i,(short)index,x,y,z,SHOTSPARK1);return 1;
+    case 4:checkhitsprite((short)index,ps[0].i);return 1;
+    case 6:global_random=0;moveeffectors();return 1;
+    case 7:global_random=8*(sprite[index].hitag+1);moveeffectors();return 1;
+    }
+    return 0;
+}
 int __cdecl tdms_cansee(long x,long y,long z,short s,long a,long b,long c,short t){return cansee(x,y,z,s,a,b,c,t);}
 long __cdecl tdms_slope_denominator(short sector){return td_engine_slope_denominator(sector);}
 double __cdecl tdms_time_ms(void){static LARGE_INTEGER frequency;LARGE_INTEGER now;if(!frequency.QuadPart)QueryPerformanceFrequency(&frequency);QueryPerformanceCounter(&now);return (double)now.QuadPart*1000.0/frequency.QuadPart;}

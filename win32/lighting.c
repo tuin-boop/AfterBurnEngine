@@ -18,7 +18,7 @@ static long td_floor_grid(double value){long i=td_trunc(value);return value<i?i-
 static int test_old_bleed;
 #define TD_SPILL_GAIN (test_old_bleed?1.0:1.35)
 typedef struct {int tile;char name[40],kind[16];double radius,strength;int threshold;double coverage,color[3],center_x,center_y;} TDFixture;
-typedef struct {double x,y,z,radius,strength,nx,ny,nz,color[3],weight;short sector;int directional,tile,sprite_index;unsigned long shape,radiance;} TDSource;
+typedef struct {double x,y,z,radius,strength,nx,ny,nz,color[3],weight,power;short sector;int directional,tile,sprite_index;unsigned long shape,radiance;} TDSource;
 static TDFixture fixtures[TD_FIXTURES];
 static TDFixture *fixture_by_tile[MAXTILES];
 static TDSource sources[TD_SOURCES];
@@ -563,7 +563,46 @@ static int td_light_visible(long x,long y,long z,short sect,long tx,long ty,long
     if(verify_visibility&&value!=cansee(x,y,z,sect,tx,ty,tz,target)){fputs("Modern visibility traversal mismatch\n",stderr);exit(3);}
     c->generation=geometry_generation;c->x=x;c->y=y;c->z=z;c->tx=tx;c->ty=ty;c->tz=tz;c->sector=sect;c->target=target;c->visible=value;return value;
 }
-static void td_add_source(int tile,short sect,double x,double y,double z,double nx,double ny,double nz,int directional)
+/* Authored circuit identity survives controller deletion and save/load. Only
+   physical lamps follow room power; monitors, pickups and fires are independent. */
+static short lamp_circuits[MAXSECTORS][4],lamp_controller[MAXSECTORS];
+static int lamp_circuits_ready;
+static void td_lamp_controls(void)
+{
+    int i,sect,kind;short *c;
+    if(!lamp_circuits_ready){
+        memset(lamp_circuits,0,sizeof(lamp_circuits));
+#ifdef TD_LIGHTING_MODERN
+        tdms_light_circuits(&lamp_circuits[0][0],MAXSECTORS);
+#endif
+        lamp_circuits_ready=1;
+    }
+    memset(lamp_controller,255,sizeof(lamp_controller));
+    for(i=0;i<MAXSPRITES;i++){
+        spritetype *s=&sprite[i];sect=s->sectnum;kind=s->lotag;
+        if(s->statnum!=3||s->picnum!=SECTOREFFECTOR||sect<0||sect>=numsectors||(kind!=3&&kind!=4&&kind!=8&&kind!=9&&kind!=12))continue;
+        c=lamp_circuits[sect];if(c[0]==12&&kind!=12)continue;
+        if(!c[0]){c[0]=(short)kind;c[1]=s->shade;c[2]=sector[sect].floorshade;c[3]=sector[sect].ceilingshade;}
+        lamp_controller[sect]=(short)i;
+    }
+}
+static double td_lamp_power(int tile,int sect,long shade,int independent)
+{
+    TDFixture *f=td_fixture_family(tile);short *c;int index,kind;long dark,bright,state;
+    if(independent||!f||strcmp(f->kind,"lamp")||sect<0||sect>=numsectors)return 1;
+    c=lamp_circuits[sect];kind=c[0];if(!kind)return 1;index=lamp_controller[sect];bright=c[1];dark=c[3];
+    if(kind==12){
+        if(index<0||hittype[index].temp_data[3])return 0;
+        state=hittype[index].temp_data[0];if(state==0||state==3)return 0;if(state==2)return 1;
+        shade=sector[sect].ceilingshade;dark=hittype[index].temp_data[2];bright=sprite[index].shade;
+    }else{
+        if(kind==3&&index>=0&&!hittype[index].temp_data[4])return 1;
+        if(kind==3||kind==4)dark=c[2];
+    }
+    if(dark<=bright)return 1;
+    return max(0.0,min(1.0,(dark-shade)/(double)(dark-bright)));
+}
+static void td_add_source(int tile,short sect,double x,double y,double z,double nx,double ny,double nz,int directional,double power)
 {
     TDFixture *r;TDSource *e;long ceiling,floor;
     if(source_count>=TD_SOURCES||sect<0||sect>=numsectors)return;
@@ -574,11 +613,12 @@ static void td_add_source(int tile,short sect,double x,double y,double z,double 
     e=&sources[source_count++];e->x=x;e->y=y;e->z=max(ceiling+16,min(z,floor-16));
     e->sector=sect;e->radius=r->radius*td_light_bleed/100.0;
     e->sprite_index=-1;e->weight=1;e->strength=TD_SPILL_GAIN*r->strength*min(1.0,sqrt(r->coverage)*(!strcmp(r->kind,"neon")||!strcmp(r->kind,"security")?3.0:2.0));
+    e->power=power;e->strength*=power;
     if(!td_fixture(tile))e->strength=0; /* Broken fixtures retain a dark room, without emission. */
     e->nx=nx;e->ny=ny;e->nz=nz;e->directional=directional;e->tile=tile;
     e->color[0]=r->color[0];e->color[1]=r->color[1];e->color[2]=r->color[2];
 }
-void td_reset_transient_lights(void){memset(bursts,0,sizeof(bursts));}
+void td_reset_transient_lights(void){memset(bursts,0,sizeof(bursts));lamp_circuits_ready=0;memset(lamp_circuits,0,sizeof(lamp_circuits));}
 int td_transient_count(void){int i,n=0;for(i=0;i<32;i++)if(bursts[i].active)n++;return n;}
 void td_explosion_spawn(int index)
 {
@@ -684,7 +724,7 @@ int td_wall_lights(int wi,int sect)
 long td_ambient_shade(long shade,int tile,int sect)
 {
     if(shade<0||sect<0||sect>=numsectors||!td_lights_active()||(sector[sect].ceilingstat&1))return shade;
-    if(td_fixture(tile))return !strcmp(td_fixture(tile)->kind,"control")?shade:min(shade,0);
+    if(td_fixture(tile))return !strcmp(td_fixture(tile)->kind,"control")||td_lamp_power(tile,sect,shade,0)<1.0?shade:min(shade,0);
     if(td_room_contrast<=0)return shade;
     if(!td_sector_lights(sect)||!sector_has_fixture[sect])return shade;
     return min(numpalookups-1,shade+td_room_contrast);
@@ -698,7 +738,7 @@ static void td_add_flat_strip(int tile,int sect,int ceiling,double lx,double ly,
         x=(lx+hx)*0.5;y=(ly+hy)*0.5;
         if(hx-lx>=hy-ly)x=lx+(i+0.5)*(hx-lx)/n;else y=ly+(i+0.5)*(hy-ly)/n;
         getzsofslope(sect,(long)x,(long)y,&cz,&fz);start=source_count;
-        td_add_source(tile,(short)sect,x,y,ceiling?cz+32:fz-32,0,0,ceiling?1:-1,1);
+        td_add_source(tile,(short)sect,x,y,ceiling?cz+32:fz-32,0,0,ceiling?1:-1,1,td_lamp_power(tile,sect,ceiling?sector[sect].ceilingshade:sector[sect].floorshade,0));
         if(source_count>start){sources[start].strength*=weight;sources[start].weight=weight;}
     }
 }
@@ -710,7 +750,7 @@ static void td_add_wall_band(int tile,short sect,walltype *a,walltype *b,double 
     n=max(1,min(6,(int)ceil(length/1024.0)));weight=1.0/sqrt((double)n);
     for(i=0;i<n;i++){
         t=(i+0.5)/n;start=source_count;
-        td_add_source(tile,sect,a->x+t*(b->x-a->x)+nx*8,a->y+t*(b->y-a->y)+ny*8,top+(bottom-top)*0.5,nx,ny,0,1);
+        td_add_source(tile,sect,a->x+t*(b->x-a->x)+nx*8,a->y+t*(b->y-a->y)+ny*8,top+(bottom-top)*0.5,nx,ny,0,1,td_lamp_power(tile,sect,a->shade,a->hitag==1));
         if(source_count>start){sources[start].strength*=weight;sources[start].weight=weight;}
     }
 }
@@ -721,7 +761,7 @@ void td_frame_lights(void)
     td_monsters_tick();
     td_lighting_clock=totalclock;
     td_update_visibility_geometry();
-    if(!loaded)td_load_lights();source_count=0;td_render_wall=-1;td_render_sector=-1;
+    if(!loaded)td_load_lights();td_lamp_controls();source_count=0;td_render_wall=-1;td_render_sector=-1;
     if(++light_generation==0){memset(sector_generation,0,sizeof(sector_generation));light_generation=1;}
     for(si=0;si<numsectors;si++) {
         s=&sector[si];lx=ly=1e30;hx=hy=-1e30;
@@ -767,7 +807,7 @@ void td_frame_lights(void)
                 if(sp->cstat&16){lx+=sintable[sp->ang&2047]/16384.0*horizontal;ly-=sintable[(sp->ang+512)&2047]/16384.0*horizontal;}
                 x+=(f->center_y-0.5)*tilesizy[tile]*sp->yrepeat*4.0;
             }
-            td_add_source(tile,sp->sectnum,lx,ly,x,0,0,0,0);
+            td_add_source(tile,sp->sectnum,lx,ly,x,0,0,0,0,td_lamp_power(tile,sp->sectnum,sp->shade,0));
             if(source_count>before){sources[before].sprite_index=i;td_card_emission(&sources[before],sp->pal);if(tile==VIEWSCREEN||tile==VIEWSCREEN2)td_screen_source(&sources[before],i);}
         }
     }
@@ -1736,6 +1776,94 @@ static void td_verify_display_sources(void)
     f=fopen("display-source-check.txt","w");if(f){fprintf(f,"actual_display_source_spill_errors=%d\n",errors);fclose(f);}
     if(errors){fputs("Actual display source spill verification failed\n",stderr);exit(3);}
 }
+#ifdef TD_LIGHTING_MODERN
+static double td_lamp_sector_strength(int sect,int sprite_index)
+{
+    int i;double strength=0;for(i=0;i<source_count;i++)if(sources[i].sector==sect&&(sprite_index<0||sources[i].sprite_index==sprite_index)){
+        TDFixture *f=td_fixture_family(sources[i].tile);if(f&&!strcmp(f->kind,"lamp"))strength+=sources[i].strength;
+    }return strength;
+}
+static double td_lamp_test_spill(int sect)
+{
+    TDSource *saved=(TDSource *)malloc(sizeof(sources));int old_count=source_count,i,n=0;double peak=0;long ceiling,floor;
+    if(!saved)return -1;memcpy(saved,sources,sizeof(sources));
+    for(i=0;i<old_count;i++){TDFixture *f=td_fixture_family(saved[i].tile);if(saved[i].sector==sect&&f&&!strcmp(f->kind,"lamp"))sources[n++]=saved[i];}
+    source_count=n;memset(sector_generation,0,sizeof(sector_generation));
+    if(n){getzsofslope((short)sect,(long)sources[0].x,(long)sources[0].y,&ceiling,&floor);td_light_steps(sources[0].x,sources[0].y,min(floor-32,sources[0].z+512), (short)sect);peak=max(sampled_rgb[0],max(sampled_rgb[1],sampled_rgb[2]));}
+    memcpy(sources,saved,sizeof(sources));source_count=old_count;free(saved);memset(sector_generation,0,sizeof(sector_generation));return peak;
+}
+static void td_verify_lamp_circuits(void)
+{
+    int i,j,controller=-1,button=-1,sect=-1,plain=-1,wi=-1,errors=0,wall_cases=0,ceiling_cases=0,sprite_cases=0,flicker_cases=0;
+    int lamps[]={TECHLIGHT2,TECHLIGHT4,WALLLIGHT4,WALLLIGHT3,WALLLIGHT1,WALLLIGHT2,HANGLIGHT,DOMELITE,CAMERALIGHT,SPOTLITE,DESKLAMP,POLICELIGHTPOLE,HEADLAMP};
+    int live[]={TECHLIGHT2,TECHLIGHT4,WALLLIGHT4,WALLLIGHT3,WALLLIGHT1,WALLLIGHT2};
+    int broken[]={TECHLIGHTBUST2,TECHLIGHTBUST4,WALLLIGHTBUST4,WALLLIGHTBUST3,WALLLIGHTBUST1,WALLLIGHTBUST2};
+    double on=0,off=0,on_spill=0,off_spill=0;long bright,dark,px=0,py=0,pz=0;short oldtile,oldlotag;FILE *f=fopen("lamp-circuit-check.csv","w");
+    if(f)fputs("case,sector,tile,emitted_strength\n",f);
+    for(i=0;i<13;i++){TDFixture *rule=td_fixture(lamps[i]);if(!rule||rule->coverage<=0)errors++;if(f)fprintf(f,"lamp_rule_coverage,-1,%d,%.8f\n",lamps[i],rule?rule->coverage:0);}
+    for(i=0;i<MAXSPRITES&&controller<0;i++)if(sprite[i].statnum==3&&sprite[i].picnum==SECTOREFFECTOR&&sprite[i].lotag==12){
+        j=sprite[i].sectnum;if(!td_fixture(sector[j].ceilingpicnum)||strcmp(td_fixture(sector[j].ceilingpicnum)->kind,"lamp"))continue;
+        for(j=0;j<MAXSPRITES;j++)if(sprite[j].statnum<MAXSTATUS&&sprite[j].lotag==sprite[i].hitag&&(sprite[j].picnum==LIGHTSWITCH||sprite[j].picnum==LIGHTSWITCH+1||sprite[j].picnum==LIGHTSWITCH2||sprite[j].picnum==LIGHTSWITCH2+1)){controller=i;button=j;sect=sprite[i].sectnum;break;}
+    }
+    if(controller<0)errors++;
+    else{
+        tdms_light_test(0,button);tdms_light_test(1,controller);td_frame_lights();on=td_lamp_sector_strength(sect,-1);on_spill=td_lamp_test_spill(sect);if(on<=0||on_spill<=0)errors++;
+        if(f)fprintf(f,"switch_on,%d,%d,%.8f\n",sect,sector[sect].ceilingpicnum,on);
+        bright=td_ambient_shade(24,sector[sect].ceilingpicnum,sect);
+        tdms_light_test(0,button);tdms_light_test(1,controller);td_frame_lights();off=td_lamp_sector_strength(sect,-1);off_spill=td_lamp_test_spill(sect);if(off!=0||off_spill!=0)errors++;
+        dark=td_ambient_shade(24,sector[sect].ceilingpicnum,sect);if(bright!=0||dark!=24)errors++;
+        if(f)fprintf(f,"switch_off,%d,%d,%.8f\n",sect,sector[sect].ceilingpicnum,off);
+        tdms_light_test(0,button);tdms_light_test(1,controller);td_frame_lights();if(td_lamp_sector_strength(sect,-1)<=0)errors++;
+        if(!tdms_light_test(2,sect))errors++;tdms_light_test(1,controller);lamp_circuits_ready=0;td_frame_lights();
+        if(td_lamp_sector_strength(sect,-1)!=0)errors++;
+        tdms_light_test(0,button);tdms_light_test(1,controller);td_frame_lights();if(td_lamp_sector_strength(sect,-1)!=0)errors++;
+        if(f)fprintf(f,"destroyed_after_switch_and_metadata_reload,%d,%d,%.8f\n",sect,sector[sect].ceilingpicnum,td_lamp_sector_strength(sect,-1));
+    }
+    for(i=0;i<MAXSPRITES;i++)if(sprite[i].statnum==3&&sprite[i].picnum==SECTOREFFECTOR&&sprite[i].lotag==4&&!hittype[i].temp_data[4]){
+        double high,low;int present=0,k;j=sprite[i].sectnum;if((sector[j].ceilingstat&1)||lamp_circuits[j][0]!=4||lamp_circuits[j][2]<=sprite[i].shade)continue;
+        oldtile=sector[j].ceilingpicnum;sector[j].ceilingpicnum=TECHLIGHT2;
+        tdms_light_test(6,i);td_frame_lights();high=td_lamp_sector_strength(j,-1);
+        for(k=0;k<source_count;k++)if(sources[k].sector==j&&sources[k].tile==TECHLIGHT2)present++;
+        if(!present){sector[j].ceilingpicnum=oldtile;td_frame_lights();continue;}
+        tdms_light_test(7,i);td_frame_lights();low=td_lamp_sector_strength(j,-1);
+        if(high<=0||low>=high)errors++;flicker_cases++;
+        if(f)fprintf(f,"native_flicker_bright,%d,%d,%.8f\nnative_flicker_dark,%d,%d,%.8f\n",j,sector[j].ceilingpicnum,high,j,sector[j].ceilingpicnum,low);
+        sector[j].ceilingpicnum=oldtile;td_frame_lights();break;
+    }
+    if(!flicker_cases)errors++;
+    for(i=0;i<numsectors;i++)if(!lamp_circuits[i][0]&&td_fixture(sector[i].ceilingpicnum)&&!strcmp(td_fixture(sector[i].ceilingpicnum)->kind,"lamp")){plain=i;break;}
+    if(plain<0)errors++;
+    else{
+        oldtile=sector[plain].ceilingpicnum;
+        for(i=0;i<6;i++){
+            sector[plain].ceilingpicnum=(short)live[i];td_frame_lights();if(td_lamp_sector_strength(plain,-1)<=0)errors++;
+            if(!tdms_light_test(2,plain)||sector[plain].ceilingpicnum!=broken[i])errors++;
+            td_frame_lights();if(td_lamp_sector_strength(plain,-1)!=0)errors++;ceiling_cases++;
+            if(f)fprintf(f,"ceiling_broken,%d,%d,%.8f\n",plain,broken[i],td_lamp_sector_strength(plain,-1));
+        }
+        sector[plain].ceilingpicnum=oldtile;
+        for(i=sector[plain].wallptr;i<sector[plain].wallptr+sector[plain].wallnum;i++)if(wall[i].nextsector<0){wi=i;break;}
+        if(wi<0)errors++;
+        else{
+            oldtile=wall[wi].picnum;oldlotag=wall[wi].lotag;wall[wi].lotag=0;
+            for(i=0;i<6;i++){
+                wall[wi].picnum=(short)live[i];td_frame_lights();tdms_light_test(3,wi);
+                if(wall[wi].picnum!=broken[i])errors++;td_frame_lights();
+                for(j=0;j<source_count;j++)if(sources[j].sector==plain&&sources[j].tile==broken[i]&&sources[j].strength!=0)errors++;wall_cases++;
+            }wall[wi].picnum=oldtile;wall[wi].lotag=oldlotag;
+        }
+        td_frame_lights();for(i=0;i<source_count;i++)if(sources[i].sector==plain&&sources[i].strength>0){px=(long)sources[i].x;py=(long)sources[i].y;pz=(long)sources[i].z+2048;break;}
+        for(i=0;i<2;i++){
+            j=spawn(ps[0].i,(short)(i?DOMELITE:HANGLIGHT));if(j<0||j>=MAXSPRITES){errors++;continue;}
+            changespritesect((short)j,(short)plain);sprite[j].x=px;sprite[j].y=py;sprite[j].z=pz;sprite[j].xrepeat=sprite[j].yrepeat=32;sprite[j].cstat&=~32768;
+            td_frame_lights();if(td_lamp_sector_strength(sprite[j].sectnum,j)<=0)errors++;
+            if(f)fprintf(f,"sprite_on,%d,%d,%.8f\n",plain,sprite[j].picnum,td_lamp_sector_strength(plain,j));
+            tdms_light_test(4,j);td_frame_lights();if(sprite[j].statnum<MAXSTATUS||td_lamp_sector_strength(ps[0].cursectnum,j)!=0)errors++;sprite_cases++;
+        }
+    }
+    if(f)fclose(f);f=fopen("lamp-circuit-check.txt","w");if(f){fprintf(f,"native_switch_on_off_on=1\nbright_and_off_texture_shading=1\ndestroyed_controller_metadata_reload=1\nlamp_art_families=13\nnative_flicker_cases=%d\nceiling_break_families=%d\nwall_break_families=%d\nsprite_break_families=%d\non_strength=%.8f\noff_strength=%.8f\non_sampled_spill=%.8f\noff_sampled_spill=%.8f\nerrors=%d\n",flicker_cases,ceiling_cases,wall_cases,sprite_cases,on,off,on_spill,off_spill,errors);fclose(f);}if(errors){fprintf(stderr,"Lamp circuit audit failed: %d\n",errors);exit(3);}td_frame_lights();
+}
+#endif
 static void td_verify_control_toggle(void)
 {
     int i,k,phase,index=-1,found,errors=0;TDSource e;double rgb[3],peak,x,y;FILE *f;
@@ -1851,6 +1979,9 @@ void td_test_light_view(void)
        Shader compilation time must not select a different security frame. */
     if(td_verifying){resettimevars();td_verification_ready=1;}
     td_frame_lights();if(!source_count)return;
+#ifdef TD_LIGHTING_MODERN
+    if(td_verifying&&getenv("TUINDUKE_LAMP_AUDIT"))td_verify_lamp_circuits();
+#endif
     if(td_verifying&&getenv("TUINDUKE_PICKUP_AUDIT"))td_verify_pickups();
     if(td_verifying&&getenv("TUINDUKE_CARD_SURFACE_AUDIT"))td_verify_card_surfaces();
     if(td_verifying&&getenv("TUINDUKE_COLOR_WASH_AUDIT"))td_verify_color_wash();

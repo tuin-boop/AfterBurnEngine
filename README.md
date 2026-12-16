@@ -15,6 +15,8 @@ The game project and executable are still named **TuinDuke Enhanced**.
 
 - Texture-derived colored lighting on walls, floors, ceilings and actors,
   including animated monitors, signs, switches and temporary explosion spill.
+- Native room switches and flicker control physical lamp bleed; destroyed lamps
+  stop emitting. Includes an inventory tool for bundled-map lamp coverage.
 - Level-load lighting bakes, cached geometry queries, optional GPU world drawing,
   GPU bloom and presentation, with original CPU rendering and fallback paths.
 - **F** toggles a warm flashlight with a bright center, soft spill and distance
@@ -127,6 +129,7 @@ cache reuse and removal using local assets. Some saved-scene investigations in
 `docs/` require developer saves, which are not distributed.
 
 Further technical notes: [GPU world renderer](docs/GPU-WORLD-RENDERER.md),
+[switched and breakable lights](docs/SWITCHED-AND-BREAKABLE-LIGHTS.md),
 [level bake](docs/LEVEL-LIGHT-BAKE.md), and
 [GPU transfers/performance](docs/GPU-TRANSFERS.md).
 The [saved-scene profiling report](docs/PERFORMANCE-INVESTIGATION.md) separates
