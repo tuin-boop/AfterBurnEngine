@@ -55,7 +55,10 @@ static double td_night_amount(void)
 }
 static int td_night_shade(int shade,int sect)
 {
-    if(sect<0||sect>=numsectors||(!night_outdoor[sect]&&!night_daylit[sect])||shade<0||shade>=24)return shade;
+    if(sect<0||sect>=numsectors||(!night_outdoor[sect]&&!night_daylit[sect])||shade>=24||td_night_amount()<=0)return shade;
+    /* Negative authored shades also clamp to full brightness in the palette.
+       Ordinary facades are not emitters; fade from their visible shade zero. */
+    shade=max(0,shade);
     return shade+(int)((24-shade)*td_night_amount()+0.5);
 }
 #define TD_SPILL_GAIN (test_old_bleed?1.0:1.35)
@@ -985,8 +988,9 @@ int td_wall_lights(int wi,int sect)
 }
 long td_ambient_shade(long shade,int tile,int sect)
 {
-    if(shade<0||sect<0||sect>=numsectors||(!td_lights_active()&&td_night_amount()<=0))return shade;
+    if(sect<0||sect>=numsectors||(!td_lights_active()&&td_night_amount()<=0))return shade;
     if((night_outdoor[sect]||night_daylit[sect])&&td_night_amount()>0&&!td_fixture(tile)&&!((sector[sect].ceilingstat&1)&&tile>=0&&tile<MAXTILES&&night_sky_tiles[tile]))return td_night_shade(shade,sect);
+    if(shade<0)return shade;
     if(sector[sect].ceilingstat&1)return shade;
     if(td_fixture(tile)){
         TDFixture *f=td_fixture(tile);double power=td_lamp_power(tile,sect,shade,0);
@@ -1761,7 +1765,9 @@ long td_sprite_shade(long shade,long x,long y,long z,short sect,int tile) {
     /* Reserved cosmetic blood tiles use the source's matte floor colormap.
        They are shaded once here, without additive glow or point-light gathers. */
     if(tile>=6040&&tile<=6102){sampled_rgb[0]=sampled_rgb[1]=sampled_rgb[2]=0;sprite_ambient=sect>=0&&sect<numsectors?max(0,min(31,sector[sect].floorshade)):0;return sprite_ambient;}
-    sprite_ambient=td_ambient_shade(shade,tile,sect);return sprite_ambient-td_light_steps(x,y,z,sect);
+    /* The game marks flashes and other self-lit sprite effects with negative
+       shades. Keep that sprite convention separate from authored surfaces. */
+    sprite_ambient=shade<0?shade:td_ambient_shade(shade,tile,sect);return sprite_ambient-td_light_steps(x,y,z,sect);
 }
 long td_sprite_ambient(void){return sprite_ambient;}
 long td_slope_palettes(long sx,long top,long bottom,long original,long pal)
@@ -2048,7 +2054,7 @@ void td_light_batch_report(void)
             if(night_outdoor[i]==1)sky++;else if(night_outdoor[i]==2)extended++;else inside_count++;
             if(night_daylit[i]){daylit++;if(lamp_circuits[i][0]||td_night_lamp_tile(sector[i].ceilingpicnum)||td_night_lamp_tile(sector[i].floorpicnum))errors++;}
             if(td_night_shade(sector[i].floorshade,i)!=sector[i].floorshade)changed++;
-            for(s=0;s<32;s++){
+            for(s=-128;s<32;s++){
                 int last=s,k;td_night_lighting=1;
                 for(k=0;k<=100;k+=5){int value;td_night_darkness=k;value=td_night_shade(s,i);
                     if(value<last||value>max(s,24)||(((!night_outdoor[i]&&!night_daylit[i])||(night_episode!=0&&night_episode!=2)||!k)&&value!=s))errors++;last=value;

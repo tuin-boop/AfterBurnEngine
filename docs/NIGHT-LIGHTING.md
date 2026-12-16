@@ -15,6 +15,13 @@ and other emitter strengths remain unchanged, so their light can still brighten
 the darker surroundings. Native sky panels, including their panorama offsets,
 retain their original artwork brightness. It is not a dark screen overlay.
 
+Negative authored surface shades also follow the slider. These values normally
+clamp to the brightest palette row; they do not make an ordinary building an
+emitter. With night darkness above zero, they blend from visible shade zero
+toward shade 24. OFF and 0% retain the original signed shade. Physical fixture
+textures and the game's negative-shade sprite flashes keep their existing
+brightness. TEST19 in E1L2 exposed this on the white office facade.
+
 Sky illumination entering outdoor/indoor apertures also becomes dimmer. Its
 colour and existing wall/portal occlusion remain in use. Authored ambient spill
 uses the adjusted outdoor brightness, preventing a darkened street from still
@@ -60,6 +67,9 @@ compares CPU/GPU captures and frame hashes, compares 0% with OFF, and compares
 Episode 2 ON/OFF. It renders local TEST3 in slot 2 and the Episode 3/2 starts.
 Native Video/HUD verification additionally exercises the new toggle, all slider
 steps, endpoint clamping and menu navigation.
+The native shade audit covers the complete signed surface range, -128 to 31.
+TEST19's corrected facade matches exactly between CPU and audited GPU rendering
+at 1280×720, including indexed/presented images and all four frame hashes.
 
 `tools/audit-night-areas.py` inventories local Episode 1/3 maps without modifying
 the archive. The bundled-map inventory covers 19 maps, with 638 sky sectors and
