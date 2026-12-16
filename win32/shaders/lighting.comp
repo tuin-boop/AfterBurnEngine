@@ -123,7 +123,9 @@ double portalShade(dvec3 point,int sector,double nz,out bool good){
         ivec2 height=slopeHeights(next,target);if(point.z<=double(height.x)||point.z>=double(height.y))continue;
         int v=visible(ivec3(point),sector,ivec3(target,int(point.z)),next);if(v<0){good=false;return 0.0LF;}if(v==0)continue;
         precise double weight=1.0LF-sqrt(d2)/radius;weight=(authored?1.0LF:0.5LF)*weight*weight*(3.0LF-2.0LF*weight);
-        result=double(difference)*weight;best=d2;
+        result=double(difference)*weight;
+        if(authored&&((uint(selfBits)>>28u)==0u))result*=1.0LF-double(uint(nextBits)>>28u)/15.0LF;
+        best=d2;
     }
     return result;
 }

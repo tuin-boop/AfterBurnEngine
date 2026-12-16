@@ -685,6 +685,9 @@ static unsigned long td_spill_shade(int sect)
 {
     short *c=lamp_circuits[sect];int ceiling,floor;
     unsigned long authored=((unsigned long)max(0,min(31,td_night_shade(sector[sect].ceilingshade,sect)))<<17)|((unsigned long)max(0,min(31,td_night_shade(sector[sect].floorshade,sect)))<<22);
+    /* Carry exterior ambient attenuation through indirect window candidates.
+       Zero keeps the original path; outdoor-to-outdoor edges stay unchanged. */
+    if(night_outdoor[sect])authored|=(unsigned long)(14.0*td_night_amount()+0.5)<<28;
     if(c[0]!=3&&c[0]!=4&&c[0]!=12)return authored_light_enabled?authored|134217728UL|65536UL:0;
     ceiling=c[3];floor=c[2];
     ceiling=min(ceiling,c[1]);floor=min(floor,c[1]);
@@ -774,7 +777,9 @@ static double td_portal_shade(double x,double y,double z,int sect,double nz)
         getzsofslope((short)next,tx,ty,&cz,&fz);if(z<=cz||z>=fz)continue;
         if(!td_light_visible(td_trunc(x),td_trunc(y),td_trunc(z),(short)sect,tx,ty,td_trunc(z),(short)next))continue;
         weight=1.0-sqrt(d2)/radius;weight=(authored?1.0:0.5)*weight*weight*(3.0-2.0*weight);
-        result=difference*weight;best=d2;
+        result=difference*weight;
+        if(authored&&!(sector_spill_shade[sect]>>28))result*=1.0-(sector_spill_shade[next]>>28)/15.0;
+        best=d2;
     }
     return result;
 }
@@ -1007,7 +1012,8 @@ static void td_add_sky_lights(void)
                 getzsofslope((short)sect,(long)x,(long)y,&cz,&fz);getzsofslope((short)next,(long)(a->x+dx*t),(long)(a->y+dy*t),&ncz,&nfz);
                 top=max(cz,ncz);bottom=min(fz,nfz);if(bottom-top<256)continue;
                 if(source_count>=TD_SOURCES-32||sky_source_count>=64){sky_source_skipped++;continue;}
-                power=max(0.1,min(1.0,(32.0-max(0,td_night_shade(sector[sect].floorshade,sect)))/32.0))*(1.0-0.8*td_night_amount());
+                power=1.0-0.9*td_night_amount();power*=power;
+                power*=max(0.1,min(1.0,(32.0-max(0,td_night_shade(sector[sect].floorshade,sect)))/32.0));
                 e=&sources[source_count++];memset(e,0,sizeof(*e));e->x=x;e->y=y;e->z=top+(bottom-top)*0.35;
                 e->sector=(short)sect;e->sprite_index=-1;e->tile=-3;e->radius=4096.0*td_light_bleed/100.0;
                 e->strength=sky->strength*power/n;e->power=power;e->weight=1.0/n;e->directional=1;e->nx=-nx;e->ny=-ny;
@@ -1966,6 +1972,30 @@ static void td_trace_light_pixel(void)
 }
 void td_light_batch_report(void)
 {
+    if(td_verifying&&getenv("TUINDUKE_NIGHT_WINDOW_AUDIT")){
+        int i,sect,k,next,wi,cases=0,errors=0,saved_on=td_night_lighting,probe_sector=-1;long probe_x=0,probe_y=0,probe_z=0,probe_angle=0;unsigned long entry,packed,first;unsigned short count;
+        double sky_on=0,sky_off=0,physical_on=0,physical_off=0,amount=td_night_amount(),px,py,dx,dy,length,on=0,unscaled=0;FILE *f;
+        for(i=0;i<source_count;i++)if(sources[i].tile==-3)sky_on+=sources[i].strength;else physical_on+=sources[i].strength;
+        for(sect=0;sect<numsectors;sect++)if(!(sector_spill_shade[sect]>>28))
+        for(k=0;k<sector_portal_count[sect];k++){
+            entry=sector_portal_walls[sector_portal_first[sect]+k];wi=entry&65535;next=wall[wi].nextsector;
+            if(!(entry&65536)||next<0||!(sector_spill_shade[next]>>28))continue;
+            dx=wall[wall[wi].point2].x-wall[wi].x;dy=wall[wall[wi].point2].y-wall[wi].y;length=sqrt(dx*dx+dy*dy);if(length<1)continue;
+            px=(wall[wi].x+wall[wall[wi].point2].x)*0.5-dy/length*16;py=(wall[wi].y+wall[wall[wi].point2].y)*0.5+dx/length*16;
+            if(!inside((long)px,(long)py,(short)sect))continue;
+            count=sector_portal_count[sect];first=sector_portal_walls[sector_portal_first[sect]];
+            sector_portal_count[sect]=1;sector_portal_walls[sector_portal_first[sect]]=entry;
+            on=td_portal_shade(px,py,sector[sect].floorz-16,sect,-1);packed=sector_spill_shade[next];sector_spill_shade[next]&=0x0fffffffUL;
+            unscaled=td_portal_shade(px,py,sector[sect].floorz-16,sect,-1);sector_spill_shade[next]=packed;
+            sector_portal_count[sect]=count;sector_portal_walls[sector_portal_first[sect]]=first;
+            if(unscaled>0){cases++;probe_sector=sect;probe_x=(long)px;probe_y=(long)py;probe_z=max(sector[sect].ceilingz+1024,sector[sect].floorz-(38L<<8));probe_angle=getangle((long)-dy,(long)dx);if(on>=unscaled||fabs(on/unscaled-(1.0-(packed>>28)/15.0))>0.00000001)errors++;}
+        }
+        td_night_lighting=0;td_frame_lights();
+        for(i=0;i<source_count;i++)if(sources[i].tile==-3)sky_off+=sources[i].strength;else physical_off+=sources[i].strength;
+        td_night_lighting=saved_on;td_frame_lights();
+        if(fabs(physical_on-physical_off)>0.00000001||(amount>0?sky_on>=sky_off:fabs(sky_on-sky_off)>0.00000001))errors++;
+        f=fopen("night-window-check.txt","w");if(f){fprintf(f,"night_sky_strength=%.8f\noriginal_sky_strength=%.8f\nphysical_strength_before=%.8f\nphysical_strength_after=%.8f\nambient_window_cases=%d\nprobe_sector=%d\nprobe_camera=%ld,%ld,%ld,%ld,100\nerrors=%d\n",sky_on,sky_off,physical_on,physical_off,cases,probe_sector,probe_x,probe_y,probe_z,probe_angle,errors);fclose(f);}if(errors)exit(3);
+    }
     if(td_verifying&&getenv("TUINDUKE_NIGHT_AUDIT")){
         int i,s,sky=0,extended=0,inside_count=0,changed=0,errors=0,saved_dark=td_night_darkness,saved_on=td_night_lighting;FILE *f;
         for(i=0;i<numsectors;i++){

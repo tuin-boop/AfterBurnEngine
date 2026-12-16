@@ -21,6 +21,15 @@ uses the adjusted outdoor brightness, preventing a darkened street from still
 acting as an artificially bright source for a neighbouring room. Roofed room
 base shades remain unchanged; their received outdoor spill can change.
 
+Window spill additionally attenuates the exterior's diffuse authored contribution
+when the receiver is indoors, including candidates reached through an intervening
+open sector. At the default 75%, this contribution is about 27% of its otherwise
+computed value. Outdoor-to-outdoor transitions and indoor ambient spreading out
+remain unchanged. The sky-source multiplier falls quadratically with darkness;
+its default is about 11%, before the existing outdoor surface-brightness factor.
+Physical outdoor lamps, neon and fires keep their original source strength.
+OFF and 0% bypass both extra attenuations.
+
 Outdoor areas include native parallax-sky sectors and connected, very high
 ceiling continuations. The latter require at least 65,536 units of vertical
 clearance and a ceiling no more than 32,768 units below the adjoining exterior.
@@ -52,3 +61,16 @@ exactly, as did Episode 1 CPU/GPU output. OFF also matched the pre-change
 Episode 1 indexed and presented images. Final menu and TEST16 checks passed;
 the stairwell lamp's measured contribution to the rear exterior stayed exactly
 5.72095477 while the outdoor base became darker.
+
+The window-spill follow-up passed native open/closed aperture checks and CPU/GPU
+images and frame hashes in TEST16. E3L1 additionally exercises three ambient
+window cases; an interior camera at sector 295 checks CPU/GPU rendering where
+that attenuation is used. At 75%, aggregate sky-aperture strength measured
+1.536 versus 30.526 with the night option off in E1L1, and 4.628 versus 55.755
+in E3L1. Physical-source totals remained exactly unchanged in both maps.
+`TUINDUKE_NIGHT_WINDOW_AUDIT=1` enables these native diagnostics and records an
+interior probe camera in `night-window-check.txt`; it is verification-only.
+That interior view matched CPU images and frame hashes using direct GPU lighting:
+352 GPU samples agreed with CPU evaluation, with maximum RGB error below
+0.000000000001 and no lighting fallbacks. OFF also matched the previous release's
+indexed image, presented image and frame hashes exactly.
