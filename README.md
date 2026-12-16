@@ -21,6 +21,8 @@ The game project and executable are still named **TuinDuke Enhanced**.
   softer geometry shadow edges on eligible ceiling panels.
 - Surviving lamps spill across open sector boundaries, including after nearby
   lights break. Native wall and closed-portal visibility still blocks the spill.
+- Gentle room spill lifts editor-painted shadows near visible openings, with
+  distance falloff and sky-coloured light entering outdoor doorways and windows.
 - Level-load lighting bakes, cached geometry queries, optional GPU world drawing,
   GPU bloom and presentation, with original CPU rendering and fallback paths.
 - **F** toggles a warm flashlight with a bright center, soft spill and distance

@@ -26,4 +26,4 @@ try {
  $cpu=Get-Content (Join-Path $taskRoot 'build/verification/sector-spill-0-edge-check.txt') -Raw
  $gpu=Get-Content (Join-Path $taskRoot 'build/verification/sector-spill-2-edge-check.txt') -Raw
  if($cpu -ne $gpu){throw 'CPU and GPU edge-shading audits differ'}
-} finally {foreach($v in $variables){[Environment]::SetEnvironmentVariable($v,$saved[$v],'Process')}}
+} finally {foreach($v in $variables){if($null -eq $saved[$v]){Remove-Item "Env:$v" -ErrorAction SilentlyContinue}else{[Environment]::SetEnvironmentVariable($v,$saved[$v],'Process')}}}

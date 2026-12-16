@@ -103,19 +103,24 @@ bool portalInside(ivec2 p,int sector){
 int spillPlane(int bits,double nz){int ceiling=bits&255,floor=(bits>>8)&255;return nz>0.0LF?ceiling:(nz<0.0LF?floor:max(ceiling,floor));}
 double portalShade(dvec3 point,int sector,double nz,out bool good){
     int offset=candidates[sector],start=offset+1+candidates[offset],own=spillPlane(sectors[sector].extra.w,nz);good=true;
-    precise double best=512.0LF*512.0LF,result=0.0LF;
+    precise double best=1536.0LF*1536.0LF,result=0.0LF;
     for(int i=0;i<candidates[start];i++){
-        Wall a=walls[candidates[start+1+i]],b=walls[a.point.z];int next=a.point.w;
-        int difference=own-spillPlane(sectors[next].extra.w,nz);if(difference==0)continue;
+        int entry=candidates[start+1+i];bool authored=(entry&65536)!=0;
+        Wall a=walls[entry&65535],b=walls[a.point.z];int next=a.point.w;
+        int selfBits=sectors[sector].extra.w,nextBits=sectors[next].extra.w;
+        int ownNative=nz>0.0LF?((selfBits>>17)&31):(nz<0.0LF?((selfBits>>22)&31):max((selfBits>>17)&31,(selfBits>>22)&31));
+        int nextNative=nz>0.0LF?((nextBits>>17)&31):(nz<0.0LF?((nextBits>>22)&31):max((nextBits>>17)&31,(nextBits>>22)&31));
+        int difference=authored?ownNative-nextNative:own-spillPlane(nextBits,nz);if(difference==0||(authored&&difference<0))continue;
+        precise double radius=authored?1536.0LF:512.0LF;
         precise double dx=double(b.point.x-a.point.x),dy=double(b.point.y-a.point.y),length=dx*dx+dy*dy;if(length<1.0LF)continue;
         precise double t=clamp(((point.x-double(a.point.x))*dx+(point.y-double(a.point.y))*dy)/length,0.0LF,1.0LF);
         precise double px=double(a.point.x)+t*dx,py=double(a.point.y)+t*dy;
-        precise double d2=(point.x-px)*(point.x-px)+(point.y-py)*(point.y-py);if(d2>=best)continue;
+        precise double d2=(point.x-px)*(point.x-px)+(point.y-py)*(point.y-py);if(d2>=best||d2>=radius*radius)continue;
         ivec2 target=ivec2(px,py);if(abs(dx)>=abs(dy))target.y+=dx>0.0LF?-2:2;else target.x+=dy>0.0LF?2:-2;
         if(!portalInside(target,next))continue;
         ivec2 height=slopeHeights(next,target);if(point.z<=double(height.x)||point.z>=double(height.y))continue;
         int v=visible(ivec3(point),sector,ivec3(target,int(point.z)),next);if(v<0){good=false;return 0.0LF;}if(v==0)continue;
-        precise double weight=1.0LF-sqrt(d2)/512.0LF;weight=0.5LF*weight*weight*(3.0LF-2.0LF*weight);
+        precise double weight=1.0LF-sqrt(d2)/radius;weight=(authored?1.0LF:0.5LF)*weight*weight*(3.0LF-2.0LF*weight);
         result=double(difference)*weight;best=d2;
     }
     return result;

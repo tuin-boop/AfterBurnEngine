@@ -1,0 +1,62 @@
+# Natural room and window spill
+
+Light can now illuminate very dark editor-painted surfaces without being
+multiplied away by their original shade. Zero illumination retains the original
+palette row. The original textures and palette remain in use.
+
+Authored bright areas also provide a diffuse ambient hint through visible open
+portals. Darker receiving areas gain a smooth, distance-weighted contribution;
+the brighter room is not globally dimmed. A receiver can look through one
+intervening open sector to the bright aperture, so spill continues through a
+doorway sector into the room instead of ending at a rectangular sector border.
+It fades over 1536 map units and leaves the deeper room darker. Existing
+controller-boundary feathering retains its separate 512-unit transition.
+
+Every receiver-to-aperture path uses the wall, portal and sloped-height visibility
+tests. Closed doors, solid walls and intervening lintels can block it. Geometry
+cache bounds include the remote aperture so changing a door invalidates affected
+receivers. Portal candidates and plane masks avoid work for surfaces that cannot
+receive this contribution. This is a local ambient approximation, not a
+multi-bounce global illumination solver.
+
+Outdoor openings additionally have soft, directional sky sources on their
+outdoor side. Their colour and strength come from a cached sample of the actual
+sky artwork and the outdoor sector's brightness. Night skies stay subdued.
+These sources can illuminate floors below window sills using the existing 3D
+visibility rays. Existing authored emitters are collected first; sky additions
+are bounded and leave capacity for explosions. Diagnostics report skipped
+sources and portal-list overflow.
+
+Lighting field spacing, shadow intersection precision, texture resolution and
+voxel detail are unchanged. Static contributions use the existing level bake
+and radiance caches. No new fullscreen passes or sounds were added.
+
+## Verification
+
+The local TEST13 save is slot 0 in the isolated benchmark runtime.
+`tools/verify-authored-spill.ps1` checks:
+
+- Dark material becomes brighter under illumination; zero light retains its
+  original material colour.
+- Painted-shadow fill becomes zero when its portal is blocked, then returns to
+  the original value after restoring the portal.
+- Spill reaches a room through an intervening sector and decreases farther in.
+- Seventeen sky apertures, including four raised window openings, transmit light
+  while open and block it when temporarily made solid. No sky sources were
+  skipped and no portal-list overflow occurred in this level.
+- CPU/GPU indexed images, presented images and all four captured frame hashes
+  match. GPU receiver values also match CPU evaluation.
+
+Native lamp switching/destruction, the previous sector-edge checks, Episode 2
+loading and the TEST3 street save passed separately. Test children do not modify
+player saves or settings. Verification scripts explicitly remove absent saved
+environment variables when restoring their state: leaving an empty variable can
+still enable C `getenv`-based audits and invalidate performance measurements.
+
+The initial 1440p TEST13 before/after/before comparison, after 20 warm-up frames,
+measured median frame intervals of 8.112 / 7.439 / 8.250 ms. GPU world time rose
+from about 1.48 to 1.79 ms with the added spill. This is one fixed view; it does
+not establish a general speed gain or a campaign-wide 144 FPS guarantee.
+
+The final clean run measured 7.654 ms/frame, 6.798 ms/render and 1.737 ms GPU
+world time. Its log confirms zero verification-node audits during profiling.

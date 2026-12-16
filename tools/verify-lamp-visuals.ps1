@@ -24,4 +24,4 @@ try {
   & $benchmark -Name $name -RuntimeDirectory $runtime -SaveSlot 2 -Width 2560 -Height 1440 -Frames 100 -GPU -WorldRenderer 2 -WorldFields 2 -Monsters 1 -Voxels -CompactHUD -BloodStyle 2 -Bloom 100 -RoomContrast 0 -Performance -FrameLimit 0 -TimeoutSeconds 60 *> (Join-Path $taskRoot "build/$name.log")
   Write-Output "Profiled $name"
  }
-} finally {foreach($v in $variables){[Environment]::SetEnvironmentVariable($v,$saved[$v],'Process')}}
+} finally {foreach($v in $variables){if($null -eq $saved[$v]){Remove-Item "Env:$v" -ErrorAction SilentlyContinue}else{[Environment]::SetEnvironmentVariable($v,$saved[$v],'Process')}}}

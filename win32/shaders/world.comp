@@ -166,6 +166,7 @@ uint colorRow(uint key,uint paletteOffset){
 }
 uint colorHandle(Cmd c,uint sampleId,int ambient){
  uint a=uint(pixelCount)+sampleId*4u,packedColor=owner[a+1u];int lit=clamp((c.c.z==4u?ambient:int(c.d.z))-int(owner[a]),0,lookupCount-1);
+ if((packedColor&65536u)!=0u)lit=min(lit,int((packedColor>>17u)&31u));
  if(packedColor==0u)return c.d.x+uint(lit*256);
  ivec3 q=ivec3(packedColor&7u,(packedColor>>3u)&7u,(packedColor>>6u)&7u);int excess=clamp(int(owner[a+2u])-ambient,0,31),wash=int(owner[a+3u]);
  if((wash==0&&excess==0&&lit==ambient)||(all(equal(q,ivec3(7)))&&excess==0))return c.d.x+uint(lit*256);
@@ -194,6 +195,7 @@ void registerLightColors(Cmd c,uint sampleId){
  for(uint i=0u;i<(c.c.z==4u?length:1u);i++){
   int ambient=c.c.z==4u?int(rawByte(c.a.w+(offset+i)*2u+1u)):clamp(int(c.d.y),0,lookupCount-1);ambient=clamp(ambient,0,lookupCount-1);if(ambient==prior)continue;prior=ambient;
   int lit=clamp((c.c.z==4u?ambient:int(c.d.z))-int(owner[a]),0,lookupCount-1),excess=clamp(peak-ambient,0,31);
+  if((packedColor&65536u)!=0u)lit=min(lit,int((packedColor>>17u)&31u));
   if((wash==0&&excess==0&&lit==ambient)||(all(equal(q,ivec3(7)))&&excess==0))continue;
   registerColor(colorKey(ambient,lit,q,excess,wash),c.d.x);
  }
@@ -216,7 +218,8 @@ void quantizeLight(Cmd c,uint sampleId){
  int excess=clamp(int(peak+0.5LF)-ambient,0,31),wash=0;
  if(oldBleed==0&&colored!=0&&bleed>0)wash=(min(15,int(paletteDivide(peak*double(bleed),40.0LF)+0.5LF))*(7-min(q.x,min(q.y,q.z)))+3)/7;
  
- owner[a]=uint(steps);owner[a+1u]=512u|uint(q.x)|(uint(q.y)<<3)|(uint(q.z)<<6);owner[a+2u]=uint(int(peak+0.5LF));owner[a+3u]=uint(wash);
+ uint fill=oldBleed==0&&textures[11]!=0u?65536u|(uint(max(0,31-int(peak*2.0LF+0.5LF)))<<17u):0u;
+ owner[a]=uint(steps);owner[a+1u]=fill|512u|uint(q.x)|(uint(q.y)<<3)|(uint(q.z)<<6);owner[a+2u]=uint(int(peak+0.5LF));owner[a+3u]=uint(wash);
 }
 uint shadePixel(Cmd c,uint i,uint p,uint provided){
  TRACE(0,c.c.z);TRACE(1,i);
@@ -236,6 +239,7 @@ uint shadePixel(Cmd c,uint i,uint p,uint provided){
  if(handle!=0xffffffffu){if((handle&0x80000000u)==0u)return palByte(handle+texel);uint address=(handle&0x7fffffffu)+texel;return (field[address>>2u]>>((address&3u)*8u))&255u;}
 
  lit=clamp((c.c.z==4u?ambient:int(c.d.z))-int(owner[aMeta]),0,lookupCount-1);uint colorCode=owner[aMeta+1u];
+ if((colorCode&65536u)!=0u)lit=min(lit,int((colorCode>>17u)&31u));
  if(colorCode==0u)return palByte(c.d.x+uint(lit*256)+bank+texel);
  ivec3 q=ivec3(colorCode&7u,(colorCode>>3)&7u,(colorCode>>6)&7u);int excess=clamp(int(owner[aMeta+2u])-ambient,0,31),wash=int(owner[aMeta+3u]);
  TRACE(7,owner[aMeta]);TRACE(8,lit);TRACE(9,q.x);TRACE(10,q.y);TRACE(11,q.z);TRACE(12,excess);TRACE(13,wash);

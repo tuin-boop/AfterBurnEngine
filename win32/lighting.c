@@ -15,7 +15,11 @@ static long td_floor_grid(double value){long i=td_trunc(value);return value<i?i-
 
 #define TD_FIXTURES 512
 #define TD_SOURCES 512
-static int test_old_bleed;
+static int test_old_bleed,authored_light_enabled=1;
+typedef struct {int ready;double color[3],strength;} TDSkyLight;
+static TDSkyLight sky_lights[MAXTILES];
+static int sky_source_count,sky_source_skipped;
+static int sky_source_portal[TD_SOURCES];
 #define TD_SPILL_GAIN (test_old_bleed?1.0:1.35)
 typedef struct {int tile;char name[40],kind[16];double radius,strength;int threshold;double coverage,color[3],center_x,center_y;} TDFixture;
 typedef struct {double x,y,z,radius,strength,nx,ny,nz,color[3],weight,power;short sector;int directional,tile,sprite_index,lamp;unsigned long shape,radiance;} TDSource;
@@ -73,7 +77,13 @@ static long sector_bounds[MAXSECTORS][4];
 static unsigned short sector_sources[MAXSECTORS][TD_SOURCES],sector_source_count[MAXSECTORS];
 static unsigned char sector_has_fixture[MAXSECTORS];
 static unsigned long sector_spill_shade[MAXSECTORS],sector_previous_spill_shade[MAXSECTORS],sector_portal_stamp[MAXSECTORS];
-static unsigned short sector_portal_first[MAXSECTORS],sector_portal_count[MAXSECTORS],sector_portal_walls[MAXWALLS];
+#define TD_PORTAL_LINKS (MAXWALLS*16)
+static unsigned long sector_portal_first[MAXSECTORS];
+static unsigned short sector_portal_count[MAXSECTORS];
+static unsigned char sector_portal_planes[MAXSECTORS];
+static unsigned long sector_portal_walls[TD_PORTAL_LINKS];
+static unsigned long portal_link_overflow;
+static int authored_spill_active;
 static unsigned char sector_plane_flags[MAXSECTORS];
 static unsigned long sector_generation[MAXSECTORS],light_generation;
 #define TD_WALL_CACHE 131072
@@ -126,7 +136,7 @@ static double sampled_rgb[3];
 typedef struct {double position[4],normal[4];} TDGPURequest;
 static TDGPURequest gpu_requests[TD_GPU_REQUESTS];
 static double gpu_results[TD_GPU_REQUESTS][4],gpu_sources[TD_SOURCES][16];
-static long gpu_sectors[MAXSECTORS][16],gpu_walls[MAXWALLS][8],gpu_candidates[MAXSECTORS*(TD_SOURCES+2)+TD_SOURCES*8*35+MAXSECTORS+MAXWALLS+1];
+static long gpu_sectors[MAXSECTORS][16],gpu_walls[MAXWALLS][8],gpu_candidates[MAXSECTORS*(TD_SOURCES+2)+TD_SOURCES*8*35+MAXSECTORS+TD_PORTAL_LINKS+1];
 static unsigned long gpu_geometry;
 static int gpu_light_stage,gpu_request_count,gpu_disabled,gpu_audit;
 static unsigned long gpu_batches,gpu_queries,gpu_uses,gpu_fallbacks,gpu_verified;
@@ -634,56 +644,91 @@ static void td_lamp_controls(void)
         else if(on!=t->on){t->release=t->level;t->on=(unsigned char)on;t->changed=td_lighting_clock;}
     }
 }
-/* Native light effectors darken whole sectors. Recover that extra darkness
-   only under visible light arriving from another sector, so the sector edge
-   cannot act as an artificial shadow wall. Authored ambient remains intact. */
+/* Keep native authored shades alongside controller-induced differences.
+   These are rendering hints; the map and gameplay shade arrays stay intact. */
 static unsigned long td_spill_shade(int sect)
 {
     short *c=lamp_circuits[sect];int ceiling,floor;
-    if(c[0]!=3&&c[0]!=4&&c[0]!=12)return 0;
+    unsigned long authored=((unsigned long)max(0,min(31,sector[sect].ceilingshade))<<17)|((unsigned long)max(0,min(31,sector[sect].floorshade))<<22);
+    if(c[0]!=3&&c[0]!=4&&c[0]!=12)return authored_light_enabled?authored|134217728UL|65536UL:0;
     ceiling=c[3];floor=c[2];
     ceiling=min(ceiling,c[1]);floor=min(floor,c[1]);
     ceiling=max(0,min(127,sector[sect].ceilingshade-ceiling));
     floor=max(0,min(127,sector[sect].floorshade-floor));
-    return (unsigned long)(ceiling|(floor<<8))|(portal_shade_enabled?65536UL:0);
+    return authored|(unsigned long)(ceiling|(floor<<8))|(portal_shade_enabled?65536UL:0);
 }
 static int td_spill_plane(unsigned long shade,double nz)
 {
     int ceiling=shade&255,floor=(shade>>8)&255;
     return nz>0?ceiling:(nz<0?floor:max(ceiling,floor));
 }
+static int td_authored_plane(unsigned long shade,double nz)
+{
+    int ceiling=(shade>>17)&31,floor=(shade>>22)&31;
+    return nz>0?ceiling:(nz<0?floor:max(ceiling,floor));
+}
 static void td_portal_shades(void)
 {
-    int sect,wi,next,pool=0;unsigned long stamp;walltype *a;
+    int sect,wi,next,pool=0,authored,wj,target,j,duplicate,plane,difference;unsigned long entry;unsigned long stamp;walltype *a;
+    portal_link_overflow=0;authored_spill_active=0;
     for(sect=0;sect<numsectors;sect++){
-        sector_portal_first[sect]=(unsigned short)pool;sector_portal_count[sect]=0;stamp=sector_spill_shade[sect];
+        sector_portal_first[sect]=(unsigned long)pool;sector_portal_count[sect]=0;stamp=sector_spill_shade[sect];
         if(portal_shade_enabled&&(stamp&65536))for(wi=sector[sect].wallptr;wi<sector[sect].wallptr+sector[sect].wallnum;wi++){
             a=&wall[wi];next=a->nextsector;if(next<0||(a->cstat&32)||!(sector_spill_shade[next]&65536))continue;
             stamp=(stamp^sector_spill_shade[next]^(unsigned long)wi)*16777619UL;
-            if((sector_spill_shade[sect]&65535)==(sector_spill_shade[next]&65535))continue;
-            sector_portal_walls[pool++]=(unsigned short)wi;sector_portal_count[sect]++;
+            authored=authored_light_enabled&&((sector_spill_shade[sect]|sector_spill_shade[next])&134217728UL);
+            if(authored){if(((sector_spill_shade[sect]>>17)&1023)==((sector_spill_shade[next]>>17)&1023))continue;}
+            else if((sector_spill_shade[sect]&65535)==(sector_spill_shade[next]&65535))continue;
+            if(pool>=TD_PORTAL_LINKS){portal_link_overflow++;continue;}
+            sector_portal_walls[pool++]=(unsigned long)wi|(authored?65536UL:0);sector_portal_count[sect]++;
         }
+        /* Carry authored ambient through one intervening open sector. The
+           receiver still traces to the bright aperture itself, so door frames,
+           closed doors and walls retain their real geometric shadows. */
+        if(authored_light_enabled&&portal_shade_enabled)for(wi=sector[sect].wallptr;wi<sector[sect].wallptr+sector[sect].wallnum;wi++){
+            next=wall[wi].nextsector;if(next<0||(wall[wi].cstat&32))continue;
+            for(wj=sector[next].wallptr;wj<sector[next].wallptr+sector[next].wallnum;wj++){
+                target=wall[wj].nextsector;if(target<0||target==sect||(wall[wj].cstat&32)||!((sector_spill_shade[sect]|sector_spill_shade[target])&134217728UL))continue;
+                if(td_authored_plane(sector_spill_shade[sect],1)<=td_authored_plane(sector_spill_shade[target],1)&&td_authored_plane(sector_spill_shade[sect],-1)<=td_authored_plane(sector_spill_shade[target],-1))continue;
+                stamp=(stamp^sector_spill_shade[target]^(unsigned long)wj)*16777619UL;duplicate=0;
+                for(j=0;j<sector_portal_count[sect];j++)if(sector_portal_walls[sector_portal_first[sect]+j]==((unsigned long)wj|65536UL)){duplicate=1;break;}
+                if(duplicate)continue;if(pool>=TD_PORTAL_LINKS){portal_link_overflow++;continue;}
+                sector_portal_walls[pool++]=(unsigned long)wj|65536UL;sector_portal_count[sect]++;
+            }
+        }
+        sector_portal_planes[sect]=0;
+        for(j=0;j<sector_portal_count[sect];j++){
+            entry=sector_portal_walls[sector_portal_first[sect]+j];target=wall[entry&65535].nextsector;authored=(entry&65536)!=0;
+            for(plane=-1;plane<=1;plane++){
+                difference=authored?td_authored_plane(sector_spill_shade[sect],plane)-td_authored_plane(sector_spill_shade[target],plane):td_spill_plane(sector_spill_shade[sect],plane)-td_spill_plane(sector_spill_shade[target],plane);
+                if(authored?difference>0:difference!=0)sector_portal_planes[sect]|=plane>0?1:(plane<0?2:4);
+            }
+        }
+        if(authored_light_enabled&&sector_portal_planes[sect])authored_spill_active=1;
         sector_portal_stamp[sect]=stamp;
     }
 }
-/* Feather only the controller-induced shade difference. At an open boundary
-   both sides reach the same midpoint; authored differences remain authored.
-   A native ray to the other side prevents smoothing through solid geometry. */
+/* Controlled edges meet at a shared midpoint. Authored dark areas instead
+   receive a one-sided ambient contribution from a visible brighter aperture,
+   including through an intervening open sector. Geometry still blocks it. */
 static double td_portal_shade(double x,double y,double z,int sect,double nz)
 {
-    int i,next,own=td_spill_plane(sector_spill_shade[sect],nz),difference;walltype *a,*b;
-    double dx,dy,length,t,px,py,d2,best=512.0*512.0,result=0,weight;long tx,ty,cz,fz;
+    int i,next,own=td_spill_plane(sector_spill_shade[sect],nz),difference,authored;unsigned long entry;walltype *a,*b;
+    double dx,dy,length,t,px,py,d2,best=1536.0*1536.0,result=0,weight,radius;long tx,ty,cz,fz;
+    if(!(sector_portal_planes[sect]&(nz>0?1:(nz<0?2:4))))return 0;
     for(i=0;i<sector_portal_count[sect];i++){
-        a=&wall[sector_portal_walls[sector_portal_first[sect]+i]];b=&wall[a->point2];next=a->nextsector;
-        difference=own-td_spill_plane(sector_spill_shade[next],nz);if(!difference)continue;
+        entry=sector_portal_walls[sector_portal_first[sect]+i];authored=(entry&65536)!=0;
+        a=&wall[entry&65535];b=&wall[a->point2];next=a->nextsector;
+        difference=authored?td_authored_plane(sector_spill_shade[sect],nz)-td_authored_plane(sector_spill_shade[next],nz):own-td_spill_plane(sector_spill_shade[next],nz);
+        if(!difference||(authored&&difference<0))continue;radius=authored?1536.0:512.0;
         dx=b->x-a->x;dy=b->y-a->y;length=dx*dx+dy*dy;if(length<1)continue;
         t=max(0.0,min(1.0,((x-a->x)*dx+(y-a->y)*dy)/length));px=a->x+t*dx;py=a->y+t*dy;
-        d2=(x-px)*(x-px)+(y-py)*(y-py);if(d2>=best)continue;
+        d2=(x-px)*(x-px)+(y-py)*(y-py);if(d2>=best||d2>=radius*radius)continue;
         tx=td_trunc(px);ty=td_trunc(py);if(fabs(dx)>=fabs(dy))ty+=dx>0?-2:2;else tx+=dy>0?2:-2;
         if(!inside(tx,ty,(short)next))continue;
         getzsofslope((short)next,tx,ty,&cz,&fz);if(z<=cz||z>=fz)continue;
         if(!td_light_visible(td_trunc(x),td_trunc(y),td_trunc(z),(short)sect,tx,ty,td_trunc(z),(short)next))continue;
-        weight=1.0-sqrt(d2)/512.0;weight=0.5*weight*weight*(3.0-2.0*weight);
+        weight=1.0-sqrt(d2)/radius;weight=(authored?1.0:0.5)*weight*weight*(3.0-2.0*weight);
         result=difference*weight;best=d2;
     }
     return result;
@@ -737,7 +782,7 @@ static void td_add_source(int tile,short sect,double x,double y,double z,double 
     e->nx=nx;e->ny=ny;e->nz=nz;e->directional=directional;e->tile=tile;
     e->color[0]=r->color[0];e->color[1]=r->color[1];e->color[2]=r->color[2];
 }
-void td_reset_transient_lights(void){memset(bursts,0,sizeof(bursts));lamp_circuits_ready=0;lamp_clock_ready=0;memset(lamp_circuits,0,sizeof(lamp_circuits));memset(lamp_transitions,0,sizeof(lamp_transitions));lamp_visuals=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_LAMP_VISUALS"));sector_spill_enabled=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_SECTOR_SPILL"));portal_shade_enabled=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_PORTAL_SHADE"));}
+void td_reset_transient_lights(void){memset(bursts,0,sizeof(bursts));lamp_circuits_ready=0;lamp_clock_ready=0;memset(lamp_circuits,0,sizeof(lamp_circuits));memset(lamp_transitions,0,sizeof(lamp_transitions));lamp_visuals=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_LAMP_VISUALS"));sector_spill_enabled=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_SECTOR_SPILL"));portal_shade_enabled=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_PORTAL_SHADE"));authored_light_enabled=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_AUTHORED_LIGHT"));memset(sky_lights,0,sizeof(sky_lights));}
 int td_transient_count(void){int i,n=0;for(i=0;i<32;i++)if(bursts[i].active)n++;return n;}
 void td_explosion_spawn(int index)
 {
@@ -783,6 +828,7 @@ int td_sector_lights(int sect)
     if(sector_geometry_checked[sect]!=geometry_generation){
         double x1=bounds[0],y1=bounds[1],x2=bounds[2],y2=bounds[3];
         for(i=0;i<n;i++){e=&sources[sector_sources[sect][i]];x1=min(x1,e->x);y1=min(y1,e->y);x2=max(x2,e->x);y2=max(y2,e->y);}
+        for(i=0;i<sector_portal_count[sect];i++){walltype *a=&wall[sector_portal_walls[sector_portal_first[sect]+i]&65535],*b=&wall[a->point2];x1=min(x1,min(a->x,b->x));y1=min(y1,min(a->y,b->y));x2=max(x2,max(a->x,b->x));y2=max(y2,max(a->y,b->y));}
         if(!sector_geometry_stamp[sect]||!td_geometry_unchanged(sector_geometry_checked[sect],x1,y1,x2,y2))sector_geometry_stamp[sect]=geometry_generation;
         sector_geometry_checked[sect]=geometry_generation;
     }
@@ -804,7 +850,7 @@ int td_sector_lights(int sect)
 }
 static int td_static_surface_lights(int sect,int ceiling)
 {
-    if(sect<0||sect>=numsectors)return 0;td_sector_lights(sect);if(!td_lights_active())return 0;return sector_portal_count[sect]||(sector_plane_flags[sect]&(ceiling?1:2))!=0;
+    if(sect<0||sect>=numsectors)return 0;td_sector_lights(sect);if(!td_lights_active())return 0;return (sector_portal_planes[sect]&(ceiling?1:2))||(sector_plane_flags[sect]&(ceiling?1:2))!=0;
 }
 int td_surface_lights(int sect,int ceiling)
 {
@@ -814,7 +860,7 @@ int td_surface_lights(int sect,int ceiling)
 static int td_static_wall_lights_raw(int wi,int sect)
 {
     int i,n=td_sector_lights(sect);walltype *a,*b;TDSource *e;double wx,wy,dx,dy,side,t,d2,length2,sign;
-    if(td_lights_active()&&sect>=0&&sect<numsectors&&sector_portal_count[sect])return 1;
+    if(td_lights_active()&&sect>=0&&sect<numsectors&&(sector_portal_planes[sect]&4))return 1;
     if(!n||wi<0||wi>=numwalls)return 0;a=&wall[wi];b=&wall[a->point2];wx=b->x-a->x;wy=b->y-a->y;length2=wx*wx+wy*wy;if(length2<1)return 0;
     sign=((globalposx-a->x)*(-wy)+(globalposy-a->y)*wx)<0?-1:1;
     for(i=0;i<n;i++){
@@ -880,6 +926,49 @@ static void td_add_wall_band(int tile,short sect,walltype *a,walltype *b,double 
         if(source_count>start){sources[start].strength*=weight;sources[start].weight=weight;}
     }
 }
+/* The sky supplies soft ambient light at real outdoor/indoor apertures.
+   Sources stay on the outdoor side and use the same portal/wall visibility as
+   all other lights. Night skies remain dim and coloured by their own artwork. */
+static TDSkyLight *td_sky_light(int tile)
+{
+    TDSkyLight *r;unsigned char *art;int x,y,index,ch,count=0,w,h;double sum[3]={0,0,0},peak;
+    if(tile<0||tile>=MAXTILES)return NULL;r=&sky_lights[tile];if(r->ready)return r;
+    r->ready=1;w=tilesizx[tile];h=tilesizy[tile];if(w<=0||h<=0)return r;
+    if(!waloff[tile])loadtile((short)tile);art=(unsigned char *)waloff[tile];if(!art)return r;
+    for(x=0;x<16;x++)for(y=0;y<16;y++){
+        index=art[(x*w/16)*h+y*h/16];if(index==255)continue;
+        for(ch=0;ch<3;ch++)sum[ch]+=(unsigned char)palette[index*3+ch];count++;
+    }
+    if(!count)return r;for(ch=0;ch<3;ch++)sum[ch]/=count;peak=max(sum[0],max(sum[1],sum[2]));
+    if(peak<0.5)return r;
+    for(ch=0;ch<3;ch++)r->color[ch]=0.25+0.75*sum[ch]/peak;
+    r->strength=2.0+10.0*min(1.0,peak/40.0);return r;
+}
+static void td_add_sky_lights(void)
+{
+    int sect,wi,next,i,n;walltype *a,*b;TDSkyLight *sky;TDSource *e;
+    double dx,dy,length,x,y,t,nx,ny,power;long cz,fz,ncz,nfz,top,bottom;
+    sky_source_count=sky_source_skipped=0;if(!authored_light_enabled||test_old_bleed)return;
+    for(sect=0;sect<numsectors;sect++)if(sector[sect].ceilingstat&1){
+        sky=td_sky_light(sector[sect].ceilingpicnum);if(!sky||sky->strength<=0)continue;
+        for(wi=sector[sect].wallptr;wi<sector[sect].wallptr+sector[sect].wallnum;wi++){
+            a=&wall[wi];next=a->nextsector;if(next<0||(a->cstat&32)||(sector[next].ceilingstat&1))continue;
+            b=&wall[a->point2];dx=b->x-a->x;dy=b->y-a->y;length=sqrt(dx*dx+dy*dy);if(length<128)continue;
+            nx=-dy/length;ny=dx/length;n=max(1,min(2,(int)ceil(length/2048.0)));
+            for(i=0;i<n;i++){
+                t=(i+0.5)/n;x=a->x+dx*t+nx*16;y=a->y+dy*t+ny*16;if(!inside((long)x,(long)y,(short)sect))continue;
+                getzsofslope((short)sect,(long)x,(long)y,&cz,&fz);getzsofslope((short)next,(long)(a->x+dx*t),(long)(a->y+dy*t),&ncz,&nfz);
+                top=max(cz,ncz);bottom=min(fz,nfz);if(bottom-top<256)continue;
+                if(source_count>=TD_SOURCES-32||sky_source_count>=64){sky_source_skipped++;continue;}
+                power=max(0.1,min(1.0,(32.0-max(0,sector[sect].floorshade))/32.0));
+                e=&sources[source_count++];memset(e,0,sizeof(*e));e->x=x;e->y=y;e->z=top+(bottom-top)*0.35;
+                e->sector=(short)sect;e->sprite_index=-1;e->tile=-3;e->radius=4096.0*td_light_bleed/100.0;
+                e->strength=sky->strength*power/n;e->power=power;e->weight=1.0/n;e->directional=1;e->nx=-nx;e->ny=-ny;
+                memcpy(e->color,sky->color,sizeof(e->color));sky_source_portal[source_count-1]=wi;sky_source_count++;
+            }
+        }
+    }
+}
 void td_frame_lights(void)
 {
     int si,wi,i,tile;long cz,fz,ncz,nfz;walltype *a,*b;sectortype *s;spritetype *sp;
@@ -937,6 +1026,7 @@ void td_frame_lights(void)
             if(source_count>before){sources[before].sprite_index=i;td_card_emission(&sources[before],sp->pal);if(tile==VIEWSCREEN||tile==VIEWSCREEN2)td_screen_source(&sources[before],i);}
         }
     }
+    td_add_sky_lights();
     if(td_verifying&&td_verification_ready&&getenv("TUINDUKE_TEST_TRANSIENT_ONLY"))source_count=0;
     td_add_bursts();
     for(i=0;i<source_count;i++){
@@ -951,7 +1041,7 @@ void td_frame_lights(void)
         *old=*e;
     }
 }
-int td_lights_active(void) {return ((td_lighting_enabled&&source_count>0)||td_flashlight_active())&&!suppress_sources;}
+int td_lights_active(void) {return ((td_lighting_enabled&&(source_count>0||authored_spill_active))||td_flashlight_active())&&!suppress_sources;}
 void td_refresh_screen(int tile)
 {
     int i;TDFixture *r;
@@ -1249,6 +1339,9 @@ long td_color_lookup(long pal,long ambient,long lit)
     lookup=(unsigned char *)palookup[pal];if(!lookup)lookup=(unsigned char *)palookup[0];
     peak=max(sampled_rgb[0],max(sampled_rgb[1],sampled_rgb[2]));
     if(!td_lights_active()||peak<(test_old_bleed?0.5:0.05))return (long)(lookup+(lit<<8));
+    /* Visible illumination is added to dark material, rather than multiplied
+       by an editor-painted shadow. Zero/occluded light keeps its original row. */
+    if(authored_light_enabled&&!test_old_bleed)lit=min(lit,max(0,31-td_trunc(peak*2.0+0.5)));
     if(!td_color_lighting||(!td_reference_lighting&&sampled_rgb[0]>=peak*0.93&&sampled_rgb[1]>=peak*0.93&&sampled_rgb[2]>=peak*0.93))qr=qg=qb=7;
     else {
         qr=!legacy_light_math&&sampled_rgb[0]==peak?7:max(0,td_trunc(sampled_rgb[0]*7.0/peak+0.5));
@@ -1786,6 +1879,7 @@ void td_bake_level_lights(void)
 }
 void td_light_batch_report(void)
 {
+    printf("Outdoor aperture light: sources=%d skipped=%d portal_overflow=%lu\n",sky_source_count,sky_source_skipped,portal_link_overflow);
     printf("Lamp visuals: enabled=%d sources=%d paired_panels=%lu source_overflow=%lu\n",lamp_visuals,source_count,lamp_pairs,lamp_source_overflow);
 #ifdef TD_LIGHTING_MODERN
     printf("Level bake runtime: entries=%lu hits=%lu audits=%lu overflow=%lu\n",level_bake_count,level_bake_hits,level_bake_audits,level_bake_overflow);
@@ -2148,7 +2242,7 @@ static void td_verify_sector_edge(void)
     short flags,other_flags=0;double dx,dy,length,x,y;TDSource *e;walltype *a,*b;FILE *f;
     td_render_wall=-1;
     for(sect=0;sect<numsectors&&!found;sect++)for(k=0;k<sector_portal_count[sect]&&!found;k++){
-        wi=sector_portal_walls[sector_portal_first[sect]+k];a=&wall[wi];b=&wall[a->point2];next=a->nextsector;
+        wi=sector_portal_walls[sector_portal_first[sect]+k]&65535;a=&wall[wi];b=&wall[a->point2];next=a->nextsector;
         if(sector[sect].ceilingpicnum!=sector[next].ceilingpicnum||sector[sect].floorpicnum!=sector[next].floorpicnum||sector[sect].ceilingz!=sector[next].ceilingz||sector[sect].floorz!=sector[next].floorz)continue;
         px=(a->x+b->x)/2;py=(a->y+b->y)/2;z=sector[sect].ceilingz+16;
         for(i=0;i<source_count&&!found;i++){
@@ -2174,6 +2268,65 @@ static void td_verify_sector_edge(void)
     }
     td_render_wall=oldwall;if(!found||errors){fputs("Open sector edge shading audit failed\n",stderr);exit(3);}td_frame_lights();
 }
+static void td_verify_authored_light(void)
+{
+    int i,sect,wi,next,k,found=0,errors=0,windows=0,apertures=0,old_enabled=authored_light_enabled,owner,wj,indirect=0;
+    unsigned short old_count;unsigned long entry;short flags,other_flags=0;long x,y,z;double px,py,dx,dy,length,open=0,closed=0,restored=0,rgb[3],near_fill=0,far_fill=0;
+    TDSource *e;walltype *a,*b;FILE *f;unsigned char *row,old_pixel,new_pixel;int gray=getclosestcol(40,40,40);
+    memcpy(rgb,sampled_rgb,sizeof(rgb));sampled_rgb[0]=sampled_rgb[1]=sampled_rgb[2]=8;
+    authored_light_enabled=0;row=(unsigned char *)td_color_lookup(0,31,23);old_pixel=row[gray];
+    authored_light_enabled=1;row=(unsigned char *)td_color_lookup(0,31,23);new_pixel=row[gray];
+    if(palette[new_pixel*3]+palette[new_pixel*3+1]+palette[new_pixel*3+2]<=palette[old_pixel*3]+palette[old_pixel*3+1]+palette[old_pixel*3+2])errors++;
+    sampled_rgb[0]=sampled_rgb[1]=sampled_rgb[2]=0;row=(unsigned char *)td_color_lookup(0,31,31);if(row[gray]!=((unsigned char *)palookup[0])[(31<<8)+gray])errors++;
+    authored_light_enabled=old_enabled;memcpy(sampled_rgb,rgb,sizeof(rgb));
+    for(sect=0;sect<numsectors&&!found;sect++)for(k=0;k<sector_portal_count[sect]&&!found;k++){
+        entry=sector_portal_walls[sector_portal_first[sect]+k];if(!(entry&65536))continue;
+        wi=entry&65535;a=&wall[wi];b=&wall[a->point2];next=a->nextsector;
+        if(td_authored_plane(sector_spill_shade[sect],-1)<=td_authored_plane(sector_spill_shade[next],-1))continue;
+        dx=b->x-a->x;dy=b->y-a->y;length=sqrt(dx*dx+dy*dy);if(length<1)continue;
+        px=(a->x+b->x)*0.5-dy/length*16;py=(a->y+b->y)*0.5+dx/length*16;z=sector[sect].floorz-16;
+        if(!inside((long)px,(long)py,(short)sect))continue;
+        old_count=sector_portal_count[sect];sector_portal_count[sect]=1;sector_portal_walls[sector_portal_first[sect]]=entry;
+        open=td_portal_shade(px,py,z,sect,-1);
+        if(open>0){
+            flags=a->cstat;a->cstat|=32;if(a->nextwall>=0){other_flags=wall[a->nextwall].cstat;wall[a->nextwall].cstat|=32;}
+            td_update_visibility_geometry();closed=td_portal_shade(px,py,z,sect,-1);
+            a->cstat=flags;if(a->nextwall>=0)wall[a->nextwall].cstat=other_flags;td_update_visibility_geometry();restored=td_portal_shade(px,py,z,sect,-1);
+            found=1;if(closed!=0||restored!=open)errors++;
+        }
+        sector_portal_count[sect]=old_count;td_portal_shades();
+    }
+    if(!found)errors++;
+    for(sect=0;sect<numsectors&&!indirect;sect++)for(k=0;k<sector_portal_count[sect]&&!indirect;k++){
+        entry=sector_portal_walls[sector_portal_first[sect]+k];wi=entry&65535;
+        if(!(entry&65536)||(wi>=sector[sect].wallptr&&wi<sector[sect].wallptr+sector[sect].wallnum))continue;
+        for(owner=0;owner<numsectors;owner++)if(wi>=sector[owner].wallptr&&wi<sector[owner].wallptr+sector[owner].wallnum)break;
+        if(owner==numsectors)continue;
+        for(wj=sector[sect].wallptr;wj<sector[sect].wallptr+sector[sect].wallnum&&!indirect;wj++){
+            if(wall[wj].nextsector!=owner||(wall[wj].cstat&32))continue;a=&wall[wj];b=&wall[a->point2];
+            dx=b->x-a->x;dy=b->y-a->y;length=sqrt(dx*dx+dy*dy);if(length<1)continue;
+            px=(a->x+b->x)*0.5-dy/length*16;py=(a->y+b->y)*0.5+dx/length*16;z=sector[sect].floorz-16;
+            if(!inside((long)px,(long)py,(short)sect)||!inside((long)(px-dy/length*256),(long)(py+dx/length*256),(short)sect))continue;
+            old_count=sector_portal_count[sect];sector_portal_count[sect]=1;sector_portal_walls[sector_portal_first[sect]]=entry;
+            near_fill=td_portal_shade(px,py,z,sect,-1);far_fill=td_portal_shade(px-dy/length*256,py+dx/length*256,z,sect,-1);
+            if(near_fill>0&&far_fill>=0&&far_fill<near_fill)indirect=1;
+            sector_portal_count[sect]=old_count;td_portal_shades();
+        }
+    }
+    if(!indirect)errors++;
+    for(i=0;i<source_count;i++)if(sources[i].tile==-3){
+        e=&sources[i];wi=sky_source_portal[i];a=&wall[wi];next=a->nextsector;
+        x=td_trunc(e->x+e->nx*20);y=td_trunc(e->y+e->ny*20);z=td_trunc(e->z);
+        if(next<0||!inside(x,y,(short)next)||td_exact_factor(e,x,y,z,(short)next)<=0)continue;
+        flags=a->cstat;a->cstat|=32;if(a->nextwall>=0){other_flags=wall[a->nextwall].cstat;wall[a->nextwall].cstat|=32;}
+        td_update_visibility_geometry();if(td_exact_factor(e,x,y,z,(short)next)!=0)errors++;
+        a->cstat=flags;if(a->nextwall>=0)wall[a->nextwall].cstat=other_flags;td_update_visibility_geometry();if(td_exact_factor(e,x,y,z,(short)next)<=0)errors++;
+        apertures++;if(sector[next].floorz<sector[e->sector].floorz)windows++;
+    }
+    if(!apertures||sky_source_skipped)errors++;
+    f=fopen("authored-light-check.txt","w");if(f){fprintf(f,"dark_material_lift=1\nzero_light_unchanged=1\npainted_shadow_open=%.8f\npainted_shadow_closed=%.8f\npainted_shadow_restored=%.8f\nindirect_room_cases=%d\nindirect_near=%.8f\nindirect_far=%.8f\nsky_apertures=%d\nraised_window_apertures=%d\nsky_sources_skipped=%d\nerrors=%d\n",open,closed,restored,indirect,near_fill,far_fill,apertures,windows,sky_source_skipped,errors);fclose(f);}
+    if(errors){fputs("Authored-shadow/aperture light audit failed\n",stderr);exit(3);}td_frame_lights();
+}
 void td_test_light_view(void)
 {
     /* A deterministic real-map camera for A/B regression captures only. */
@@ -2184,6 +2337,7 @@ void td_test_light_view(void)
         if(!save_loaded){save_loaded=1;td_verification_ready=1;if(slot<0||slot>9||loadplayer((signed char)slot)!=0){fputs("Verification save load failed\n",stderr);exit(3);}
             td_frame_lights();}
         if(getenv("TUINDUKE_SECTOR_SPILL_AUDIT")){td_verify_sector_spill();td_verify_sector_edge();}
+        if(getenv("TUINDUKE_AUTHORED_LIGHT_AUDIT"))td_verify_authored_light();
         td_verification_ready=1;return;
     }
     if(!getenv("TUINDUKE_LIGHT_TEST")||(td_verifying&&getenv("TUINDUKE_TEST_SPAWN_VIEW"))){if(td_verifying)td_verification_ready=1;return;}
