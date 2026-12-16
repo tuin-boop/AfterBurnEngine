@@ -21,8 +21,10 @@ static TDSkyLight sky_lights[MAXTILES];
 static int sky_source_count,sky_source_skipped;
 static int sky_source_portal[TD_SOURCES];
 static unsigned char night_outdoor[MAXSECTORS];
+static unsigned char night_daylit[MAXSECTORS];
 static unsigned char night_sky_tiles[MAXTILES];
 static int night_ready,night_episode;
+static void td_night_daylit_areas(void);
 static void td_night_areas(void)
 {
     int i,j,tile,wi,next,changed;
@@ -45,6 +47,7 @@ static void td_night_areas(void)
             night_outdoor[next]=2;changed=1;
         }
     }while(changed);
+    td_night_daylit_areas();
 }
 static double td_night_amount(void)
 {
@@ -52,7 +55,7 @@ static double td_night_amount(void)
 }
 static int td_night_shade(int shade,int sect)
 {
-    if(sect<0||sect>=numsectors||!night_outdoor[sect]||shade<0||shade>=24)return shade;
+    if(sect<0||sect>=numsectors||(!night_outdoor[sect]&&!night_daylit[sect])||shade<0||shade>=24)return shade;
     return shade+(int)((24-shade)*td_night_amount()+0.5);
 }
 #define TD_SPILL_GAIN (test_old_bleed?1.0:1.35)
@@ -679,6 +682,48 @@ static void td_lamp_controls(void)
         else if(on!=t->on){t->release=t->level;t->on=(unsigned char)on;t->changed=td_lighting_clock;}
     }
 }
+static int td_night_lamp_tile(int tile)
+{
+    TDFixture *f=td_fixture_family(tile);return f&&!strcmp(f->kind,"lamp");
+}
+/* A framed, raised opening distinguishes a window from an ordinary doorway.
+   A window may have one narrow sill sector between the room and the sky. */
+static int td_night_window(int sect,int wi)
+{
+    walltype *a=&wall[wi],*b=&wall[a->point2];int next=a->nextsector,j,target;long x,y,cz,fz,ncz,nfz,top,bottom;
+    if(next<0||(a->cstat&32)||sector[next].lotag)return 0;
+    x=(a->x+b->x)/2;y=(a->y+b->y)/2;getzsofslope((short)sect,x,y,&cz,&fz);getzsofslope((short)next,x,y,&ncz,&nfz);
+    top=max(cz,ncz);bottom=min(fz,nfz);if(bottom>=fz-1024||top>=bottom)return 0;
+    if(night_outdoor[next])return 1;
+    for(j=sector[next].wallptr;j<sector[next].wallptr+sector[next].wallnum;j++){
+        a=&wall[j];b=&wall[a->point2];target=a->nextsector;if(target<0||!night_outdoor[target]||(a->cstat&32))continue;
+        x=(a->x+b->x)/2;y=(a->y+b->y)/2;getzsofslope((short)next,x,y,&cz,&fz);getzsofslope((short)target,x,y,&ncz,&nfz);
+        if(max(top,max(cz,ncz))<min(bottom,min(fz,nfz)))return 1;
+    }return 0;
+}
+static void td_night_daylit_areas(void)
+{
+    unsigned char seen[MAXSECTORS],lamps[MAXSECTORS];short group[MAXSECTORS];int i,j,wi,next,head,count,has_window,has_lamp;
+    memset(night_daylit,0,sizeof(night_daylit));memset(seen,0,sizeof(seen));memset(lamps,0,sizeof(lamps));
+    for(i=0;i<numsectors;i++){
+        lamps[i]=lamp_circuits[i][0]!=0||td_night_lamp_tile(sector[i].ceilingpicnum)||td_night_lamp_tile(sector[i].floorpicnum);
+        for(wi=sector[i].wallptr;wi<sector[i].wallptr+sector[i].wallnum;wi++)if(td_night_lamp_tile(wall[wi].picnum)||((wall[wi].cstat&48)&&td_night_lamp_tile(wall[wi].overpicnum)))lamps[i]=1;
+    }
+    for(i=0;i<MAXSPRITES;i++)if(sprite[i].statnum<MAXSTATUS&&sprite[i].sectnum>=0&&sprite[i].sectnum<numsectors&&td_night_lamp_tile(sprite[i].picnum))lamps[sprite[i].sectnum]=1;
+    for(i=0;i<numsectors;i++)if(!seen[i]&&!night_outdoor[i]&&!sector[i].lotag){
+        group[0]=(short)i;seen[i]=1;count=1;has_window=has_lamp=0;
+        for(head=0;head<count;head++){
+            int current=group[head];if(lamps[current])has_lamp=1;
+            for(wi=sector[current].wallptr;wi<sector[current].wallptr+sector[current].wallnum;wi++){
+                if(td_night_window(current,wi))has_window=1;
+                next=wall[wi].nextsector;if(next<0||seen[next]||night_outdoor[next]||sector[next].lotag||(wall[wi].cstat&32))continue;
+                if(sector[next].ceilingz!=sector[i].ceilingz||sector[next].floorz!=sector[i].floorz||sector[next].ceilingheinum!=sector[i].ceilingheinum||sector[next].floorheinum!=sector[i].floorheinum)continue;
+                seen[next]=1;group[count++]=(short)next;
+            }
+        }
+        if(has_window&&!has_lamp)for(j=0;j<count;j++)night_daylit[group[j]]=1;
+    }
+}
 /* Keep native authored shades alongside controller-induced differences.
    These are rendering hints; the map and gameplay shade arrays stay intact. */
 static unsigned long td_spill_shade(int sect)
@@ -940,7 +985,7 @@ int td_wall_lights(int wi,int sect)
 long td_ambient_shade(long shade,int tile,int sect)
 {
     if(shade<0||sect<0||sect>=numsectors||(!td_lights_active()&&td_night_amount()<=0))return shade;
-    if(night_outdoor[sect]&&td_night_amount()>0&&!td_fixture(tile)&&!((sector[sect].ceilingstat&1)&&tile>=0&&tile<MAXTILES&&night_sky_tiles[tile]))return td_night_shade(shade,sect);
+    if((night_outdoor[sect]||night_daylit[sect])&&td_night_amount()>0&&!td_fixture(tile)&&!((sector[sect].ceilingstat&1)&&tile>=0&&tile<MAXTILES&&night_sky_tiles[tile]))return td_night_shade(shade,sect);
     if(sector[sect].ceilingstat&1)return shade;
     if(td_fixture(tile)){
         TDFixture *f=td_fixture(tile);double power=td_lamp_power(tile,sect,shade,0);
@@ -1029,7 +1074,7 @@ void td_frame_lights(void)
     td_monsters_tick();
     td_lighting_clock=totalclock;
     td_update_visibility_geometry();
-    if(!loaded)td_load_lights();td_night_areas();td_lamp_controls();for(si=0;si<numsectors;si++)sector_spill_shade[si]=sector_spill_enabled?td_spill_shade(si):0;td_portal_shades();source_count=0;lamp_pairs=lamp_source_overflow=0;td_render_wall=-1;td_render_sector=-1;
+    if(!loaded)td_load_lights();td_lamp_controls();td_night_areas();for(si=0;si<numsectors;si++)sector_spill_shade[si]=sector_spill_enabled?td_spill_shade(si):0;td_portal_shades();source_count=0;lamp_pairs=lamp_source_overflow=0;td_render_wall=-1;td_render_sector=-1;
     if(++light_generation==0){memset(sector_generation,0,sizeof(sector_generation));light_generation=1;}
     for(si=0;si<numsectors;si++) {
         s=&sector[si];lx=ly=1e30;hx=hy=-1e30;
@@ -1997,20 +2042,22 @@ void td_light_batch_report(void)
         f=fopen("night-window-check.txt","w");if(f){fprintf(f,"night_sky_strength=%.8f\noriginal_sky_strength=%.8f\nphysical_strength_before=%.8f\nphysical_strength_after=%.8f\nambient_window_cases=%d\nprobe_sector=%d\nprobe_camera=%ld,%ld,%ld,%ld,100\nerrors=%d\n",sky_on,sky_off,physical_on,physical_off,cases,probe_sector,probe_x,probe_y,probe_z,probe_angle,errors);fclose(f);}if(errors)exit(3);
     }
     if(td_verifying&&getenv("TUINDUKE_NIGHT_AUDIT")){
-        int i,s,sky=0,extended=0,inside_count=0,changed=0,errors=0,saved_dark=td_night_darkness,saved_on=td_night_lighting;FILE *f;
+        int i,s,sky=0,extended=0,inside_count=0,daylit=0,changed=0,errors=0,saved_dark=td_night_darkness,saved_on=td_night_lighting;FILE *f;
         for(i=0;i<numsectors;i++){
             if(night_outdoor[i]==1)sky++;else if(night_outdoor[i]==2)extended++;else inside_count++;
+            if(night_daylit[i]){daylit++;if(lamp_circuits[i][0]||td_night_lamp_tile(sector[i].ceilingpicnum)||td_night_lamp_tile(sector[i].floorpicnum))errors++;}
             if(td_night_shade(sector[i].floorshade,i)!=sector[i].floorshade)changed++;
             for(s=0;s<32;s++){
                 int last=s,k;td_night_lighting=1;
                 for(k=0;k<=100;k+=5){int value;td_night_darkness=k;value=td_night_shade(s,i);
-                    if(value<last||value>max(s,24)||((!night_outdoor[i]||(night_episode!=0&&night_episode!=2)||!k)&&value!=s))errors++;last=value;
+                    if(value<last||value>max(s,24)||(((!night_outdoor[i]&&!night_daylit[i])||(night_episode!=0&&night_episode!=2)||!k)&&value!=s))errors++;last=value;
                 }
                 td_night_lighting=0;if(td_night_shade(s,i)!=s)errors++;
             }
             td_night_darkness=saved_dark;td_night_lighting=saved_on;
         }
-        f=fopen("night-lighting-check.txt","w");if(f){fprintf(f,"episode=%d\nenabled=%d\ndarkness=%d\nsky_sectors=%d\nhigh_ceiling_exteriors=%d\nroofed_sectors=%d\nchanged_floors=%d\nerrors=%d\n",night_episode+1,saved_on,saved_dark,sky,extended,inside_count,changed,errors);fclose(f);}if(errors)exit(3);
+        for(i=0;i<source_count;i++)if(sources[i].lamp&&night_daylit[sources[i].sector])errors++;
+        f=fopen("night-lighting-check.txt","w");if(f){fprintf(f,"episode=%d\nenabled=%d\ndarkness=%d\nsky_sectors=%d\nhigh_ceiling_exteriors=%d\nroofed_sectors=%d\nwindow_lit_sectors=%d\nchanged_floors=%d\nerrors=%d\n",night_episode+1,saved_on,saved_dark,sky,extended,inside_count,daylit,changed,errors);fclose(f);}if(errors)exit(3);
     }
     td_trace_light_pixel();
     printf("Outdoor aperture light: sources=%d skipped=%d portal_overflow=%lu\n",sky_source_count,sky_source_skipped,portal_link_overflow);

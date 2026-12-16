@@ -27,6 +27,7 @@ The game project and executable are still named **TuinDuke Enhanced**.
   distance-shade bands. Underwater and lighting-off views retain native shading.
 - Optional night outdoor lighting for Episodes 1 and 3, with an ON/OFF toggle
   and 0–100% darkness slider in F10's Video/HUD menu.
+  Includes sloped surfaces and window-lit rooms without their own lamps.
 - Level-load lighting bakes, cached geometry queries, optional GPU world drawing,
   GPU bloom and presentation, with original CPU rendering and fallback paths.
 - **F** toggles a warm flashlight with a bright center, soft spill and distance

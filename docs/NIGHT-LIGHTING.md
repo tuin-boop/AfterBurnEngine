@@ -1,6 +1,6 @@
 # Night outdoor lighting
 
-F10 → Video/HUD → **Night outdoors** enables darker outdoor ambient lighting in
+F10 → Video/HUD → **Night outdoors** enables darker outdoor and window-lit ambient lighting in
 Episodes 1 and 3. **Night darkness** adjusts it from 0 to 100% in steps of 5.
 The default is ON at 75%. Both controls are saved in the INI's Lighting section
 as `NightOutdoors` and `NightDarkness`.
@@ -18,8 +18,8 @@ retain their original artwork brightness. It is not a dark screen overlay.
 Sky illumination entering outdoor/indoor apertures also becomes dimmer. Its
 colour and existing wall/portal occlusion remain in use. Authored ambient spill
 uses the adjusted outdoor brightness, preventing a darkened street from still
-acting as an artificially bright source for a neighbouring room. Roofed room
-base shades remain unchanged; their received outdoor spill can change.
+acting as an artificially bright source for a neighbouring room. Roofed rooms
+with their own physical lamps or lighting controls retain their base lighting.
 
 Window spill additionally attenuates the exterior's diffuse authored contribution
 when the receiver is indoors, including candidates reached through an intervening
@@ -36,6 +36,19 @@ clearance and a ceiling no more than 32,768 units below the adjoining exterior.
 This covers map tricks such as E1L1's rear cinema area without flooding normal
 roofed rooms. Classification is cached per level; no map or save geometry is
 rewritten. Unusual custom-map constructions may need separate classification.
+
+Window-lit rooms without their own lamps now also follow the darkness slider.
+A raised opening to an exterior, optionally through one sill sector, identifies
+a window. Connected room sectors must share their ceiling/floor geometry and
+have no physical lamp fixtures or lighting controllers anywhere in that group.
+Specially tagged sectors and solid boundaries stop grouping. This avoids treating an
+ordinary ground-level doorway as a daylight source for an entire building.
+The classification uses physical lamp families even when broken, so destroying
+a lamp does not turn its room into a daylight-only room on the next load.
+
+Sloped surfaces now use the same ambient-shade entry point as flat surfaces.
+Their native slope geometry, texture coordinates and light sampling are retained.
+Previously their separate native draw path bypassed the night adjustment.
 
 Lighting sample spacing, shadow precision, source limits and texture/voxel
 detail are unchanged. No fullscreen pass, audio or extra particles are added.
@@ -74,3 +87,14 @@ That interior view matched CPU images and frame hashes using direct GPU lighting
 352 GPU samples agreed with CPU evaluation, with maximum RGB error below
 0.000000000001 and no lighting fallbacks. OFF also matched the previous release's
 indexed image, presented image and frame hashes exactly.
+
+TEST17 exposed the full-bright apartment floor: an authored shade of 8 combined
+with 8.27 units of illumination reached the brightest palette row. At 75%, its
+base becomes shade 20 and the adjacent room's authored fill decreases; sampled
+illumination becomes 3.74. The actual neon contribution stays 2.23479976.
+E1L1 identifies nine window-lit sectors under the conservative room rule.
+`tools/verify-night-interiors.ps1` checks this saved room and a street view of
+the sloped awning on CPU/GPU, along with OFF/0% and native slider/lamp exclusions.
+Indexed images, presented images and all frame hashes match between renderers.
+OFF/0% also match exactly. Native Episode 3 checks identify four window-lit
+sectors, and a fixed-camera Episode 2 ON/OFF comparison remains identical.
