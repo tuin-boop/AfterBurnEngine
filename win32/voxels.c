@@ -13,6 +13,8 @@ static long tile_scale[MAXTILES];
 static unsigned char tile_rotate[MAXTILES];
 typedef struct {unsigned long size,crc;unsigned char *data;int failed;} TDVoxelModel;
 static TDVoxelModel models[TD_VOX_MODELS];
+static double voxel_load_times[TD_VOX_MODELS];
+static int voxel_load_results[TD_VOX_MODELS];
 typedef struct {long angle,x,y,z;short tile;unsigned char active,disabled;} TDVoxelHack;
 static TDVoxelHack hacks[MAXSPRITES];
 static int td_voxel_same_state(int base,int tile)
@@ -65,16 +67,44 @@ static const char *td_voxel_file(const char *name)
     static char path[1024];sprintf(path,"%s/%s",voxel_root,name);return path;
 }
 
-static unsigned long td_voxel_crc(const unsigned char *p,long size)
+static unsigned long td_voxel_crc_reference(const unsigned char *p,long size)
 {
     unsigned long crc=~0UL;int k;
     while(size--){crc^=*p++;for(k=0;k<8;k++)crc=(crc>>1)^(0xedb88320UL&-(long)(crc&1));}
     return ~crc;
 }
+static unsigned long td_voxel_crc_fast(const unsigned char *p,long size)
+{
+    static unsigned long table[256];static int ready;unsigned long crc=~0UL,value;int i,k;
+    if(!ready){for(i=0;i<256;i++){value=i;for(k=0;k<8;k++)value=(value>>1)^(0xedb88320UL&-(long)(value&1));table[i]=value;}ready=1;}
+    while(size--)crc=table[(crc^*p++)&255]^(crc>>8);
+    return ~crc;
+}
+static unsigned long voxel_crc_audits;
+static unsigned long td_voxel_crc(const unsigned char *p,long size)
+{
+    static int legacy=-1,verify;unsigned long crc;
+    if(legacy<0){legacy=td_verifying&&getenv("TUINDUKE_TEST_LEGACY_VOXEL_CRC")!=NULL;verify=td_verifying&&getenv("TUINDUKE_VOXEL_CRC_AUDIT")!=NULL;}
+    crc=legacy?td_voxel_crc_reference(p,size):td_voxel_crc_fast(p,size);
+    if(verify){voxel_crc_audits++;if(crc!=td_voxel_crc_reference(p,size)){fputs("Voxel checksum mismatch\n",stderr);exit(3);}}
+    return crc;
+}
+static void td_voxel_crc_verify(void)
+{
+    unsigned char data[32776];unsigned long random=0x5a93217bUL;volatile unsigned long result=0;
+    long sizes[]={0,1,7,31,255,256,1023,32768};int i,j,errors=0;double start,fast,reference;FILE *f;
+    if(!td_verifying||!getenv("TUINDUKE_VOXEL_CRC_AUDIT"))return;
+    for(i=0;i<sizeof(data);i++){random^=random<<13;random^=random>>17;random^=random<<5;data[i]=(unsigned char)random;}
+    for(i=0;i<8;i++)for(j=0;j<8;j++)if(td_voxel_crc_fast(data+j,sizes[i])!=td_voxel_crc_reference(data+j,sizes[i]))errors++;
+    if(td_voxel_crc_fast((const unsigned char *)"123456789",9)!=0xcbf43926UL)errors++;
+    start=td_profile_ms();for(i=0;i<32;i++)result^=td_voxel_crc_fast(data,32768);fast=td_profile_ms()-start;
+    start=td_profile_ms();for(i=0;i<32;i++)result^=td_voxel_crc_reference(data,32768);reference=td_profile_ms()-start;
+    f=fopen("voxel-crc-check.txt","w");if(f){fprintf(f,"length_alignment_cases=64\nstandard_crc32_vector=1\nbytes_per_timing=1048576\nfast_ms=%.4f\nreference_ms=%.4f\nresult=%lu\nerrors=%d\n",fast,reference,result,errors);fclose(f);}if(errors)exit(3);
+}
 static void td_voxel_init(void)
 {
     FILE *f;char line[160];int tile,model,rotate;long scale;unsigned long size,crc;
-    if(loaded)return;loaded=1;memset(tile_model,255,sizeof(tile_model));
+    if(loaded)return;loaded=1;td_voxel_crc_verify();memset(tile_model,255,sizeof(tile_model));
     if(td_verifying&&getenv("TUINDUKE_TEST_NO_VOXEL_PACK"))return;
     f=fopen("autoload/active-voxels.txt","r");if(f){if(fgets(voxel_root,sizeof(voxel_root),f))voxel_root[strcspn(voxel_root,"\r\n")]=0;fclose(f);}
     f=fopen(td_voxel_file("models.txt"),"r");if(!f)return;
@@ -101,7 +131,7 @@ int td_voxel_transform(const void *source,int tile)
     }
     return flags;
 }
-static int td_voxel_load(int model)
+static int td_voxel_load_impl(int model)
 {
     TDVoxelModel *m=&models[model];FILE *f;char path[80];unsigned char *data;unsigned long off,size,*header;int i;
     if(m->data)return 1;if(m->failed)return 0;m->failed=1;
@@ -117,6 +147,14 @@ static int td_voxel_load(int model)
     if(off!=m->size-768){free(data);return 0;}
     m->data=data;off=0;for(i=0;i<5;i++){size=*(unsigned long *)(data+off);voxoff[model][i]=(long)(data+off+4);off+=size+4;}
     return 1;
+}
+static int td_voxel_load(int model)
+{
+    int result;double start;
+    if(models[model].data)return 1;if(models[model].failed)return 0;
+    start=td_verifying?td_profile_ms():0;td_profile_scope(12,1);result=td_voxel_load_impl(model);td_profile_scope(12,0);
+    if(td_verifying){voxel_load_times[model]=td_profile_ms()-start;voxel_load_results[model]=result;}
+    return result;
 }
 static void td_voxel_audit(void);
 void td_voxels_level(void)
@@ -199,7 +237,7 @@ int td_voxel_prepare(const void *source,void *replacement,int tile)
     if(tile_rotate[tile])v->ang=(v->ang+(td_lighting_clock<<3))&2047;
     voxel_draws++;return model;
 }
-void td_voxels_report(void){if(td_voxels_enabled)printf("Voxel summary: draws=%lu failed_models=%lu rotated_floor_columns=%lu\n",voxel_draws,voxel_fallbacks,voxel_floor_columns);if(td_verifying){printf("Monster motion: interpolated_turns=%lu\n",monster_turn_samples);printf("Fluid walking: enabled=%d checks=%lu substeps=%lu overlap_fallbacks=%lu\n",td_fluid_monsters,td_walk_checks,td_walk_steps,td_walk_overlaps);}}
+void td_voxels_report(void){if(td_voxels_enabled)printf("Voxel summary: draws=%lu failed_models=%lu rotated_floor_columns=%lu\n",voxel_draws,voxel_fallbacks,voxel_floor_columns);if(td_verifying){int i;for(i=0;i<TD_VOX_MODELS;i++)if(voxel_load_times[i]>0)printf("Voxel asset load: model=%d bytes=%lu result=%d ms=%.4f\n",i,models[i].size,voxel_load_results[i],voxel_load_times[i]);if(voxel_crc_audits)printf("Voxel checksum: audited_files=%lu\n",voxel_crc_audits);printf("Monster motion: interpolated_turns=%lu\n",monster_turn_samples);printf("Fluid walking: enabled=%d checks=%lu substeps=%lu overlap_fallbacks=%lu\n",td_fluid_monsters,td_walk_checks,td_walk_steps,td_walk_overlaps);}}
 int td_voxel_floor_column(const void *mip,int x,int y,unsigned char *out)
 {
     /* Sample the original KVX with a quarter-turn about local X. Nothing is

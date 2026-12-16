@@ -225,6 +225,7 @@ static double world_gpu_phase[12];static unsigned long world_gpu_records;
 static void world_gpu_stamp(int index,int enabled){if(enabled)pQueryCounter(world_queries[index],0x8e28);}
 
 static int world_tried,world_ready,world_phase;static GLint world_max_bake_block;static unsigned long world_return_audits;
+static int world_trace_pixel=-1;
 static GLint world_locations[20][16],world_values[20][16];
 static const char *world_uniform_names[16]={"tracePixel","fieldMode","lightCount","commandCount","pixelCount","lookupCount","colored","bleed","oldBleed","referenceLighting","dispatchWidth","worldCacheTick","worldCacheSide","worldCacheInit","worldCacheEnabled","tailLight"};
 static unsigned char *world_readback;
@@ -237,6 +238,7 @@ int td_gpu_world_available(void)
     GLuint shader;GLint good;char log[4096],prefix[96];int phase;
     if(world_tried)return world_ready;
     if(!td_gpu_light_available())return 0;world_tried=1;
+    if(td_verifying&&getenv("TUINDUKE_WORLD_AUDIT_PIXEL"))world_trace_pixel=atoi(getenv("TUINDUKE_WORLD_AUDIT_PIXEL"));
     {GLint bindings,blocks;glGetIntegerv(0x90DD,&bindings);glGetIntegerv(0x90DB,&blocks);glGetIntegerv(0x90DE,&world_max_bake_block);if(bindings<9||blocks<9){puts("GPU world: level bake requires nine SSBO bindings; original CPU renderer retained");return 0;}}
     if(td_verifying&&getenv("TUINDUKE_TEST_GPU_WORLD_FAIL"))return 0;
     pBufferStorage=entry("glBufferStorage",0);
@@ -342,7 +344,7 @@ int td_gpu_world_draw(const TDWorldBatch *b)
     upload_parts[9]=world_clock()-part_start;part_start=world_clock();
     for(i=0;i<20;i++){if(!world_programs[i])continue;world_select(i);
 #define WORLD_UNIFORM(index,value) world_uniform(index,value)
-    WORLD_UNIFORM(0,td_verifying&&getenv("TUINDUKE_WORLD_AUDIT_PIXEL")?atoi(getenv("TUINDUKE_WORLD_AUDIT_PIXEL")):-1);
+    WORLD_UNIFORM(0,world_trace_pixel);
     WORLD_UNIFORM(11,world_cache_tick);WORLD_UNIFORM(12,world_cache_side);WORLD_UNIFORM(13,!world_cache_initialized||world_cache_old!=b->old_bleed);WORLD_UNIFORM(14,world_cache_enabled);
     WORLD_UNIFORM(1,b->field_mode);WORLD_UNIFORM(2,b->light_count);
     WORLD_UNIFORM(3,b->command_count);WORLD_UNIFORM(4,pixels);WORLD_UNIFORM(5,b->lookup_count);

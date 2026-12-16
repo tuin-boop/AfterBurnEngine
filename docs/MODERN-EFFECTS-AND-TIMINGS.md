@@ -37,9 +37,10 @@ The overlay shows smoothed milliseconds:
 | World | CPU world recording plus world flush/readback |
 | GPU wait | Existing world-output readback/fence wait |
 | Actors | Native masked sprite and voxel drawing |
-| Light prep | CPU preparation of lighting data |
+| Light prep | CPU light-list preparation plus actor lighting and palette preparation |
 | Weapon/HUD | Native weapon and HUD drawing |
 | Present | Postprocessing and presentation |
+| Overlay | Diagnostic text, notifications and console drawing |
 
 GPU results are collected asynchronously after availability checks, with no
 added blocking query. They can arrive a frame later: the overlay shows the latest
@@ -47,11 +48,25 @@ completed samples and CSV results are attached to the originating frame.
 Unavailable or unfinished GPU results appear as N/A or an empty CSV field.
 CPU world rendering therefore normally shows GPU world N/A, even when GPU bloom
 is enabled. Nested CPU sections overlap and should not be added together.
+CSV includes separate `sprite_light_ms`, `sprite_palette_ms` and `voxel_load_ms`
+columns. Voxel loading is a subset of other CPU work, not an additional total.
+
+The diagnostic text uses one cached panel of Duke's original font, refreshed at
+5 Hz and drawn at a compact size on HD displays. Timing capture remains per
+frame. The panel occupies reserved tile 6130. Diagnostic flag lookups are cached
+outside hot loops so enabling the verification harness does not repeatedly
+query the environment for every sprite or shader program.
 
 144 FPS needs a complete frame within 6.94 ms. These tools identify costs;
 enabling them does not itself optimize rendering. Detailed profiling, text and
 GPU timestamp queries have some overhead. Select FPS or Off for normal play.
 Lighting resolution, samples, shadows and texture quality are unchanged.
+
+For a bounded saved-scene profile, `tools/benchmark-playable.ps1 -Performance`
+enables capture and copies `<Name>-performance.csv` into `build/verification`.
+Use a separate runtime, select the desired save and renderer, and explicitly
+match the desired resolution, monster/voxel/blood settings and lighting values.
+The benchmark defaults differ from a normal player's settings.
 
 ## Native verification
 

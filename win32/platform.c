@@ -142,16 +142,17 @@ static HRESULT (WINAPI *td_dwm_flush)(void);
 static LARGE_INTEGER td_render_begin;
 static double td_profile_render,td_profile_post;
 static long td_profile_frames;
-static LARGE_INTEGER td_scope_start[9];
-static LONGLONG td_scope_elapsed[9];
-static unsigned long td_scope_count[9];
+static LARGE_INTEGER td_scope_start[13];
+static LONGLONG td_scope_elapsed[13];
+static unsigned long td_scope_count[13];
 
 #include "performance.inc"
 void td_profile_scope(int section,int begin)
 {
-    LARGE_INTEGER now;int trace=td_verifying&&getenv("TUINDUKE_FLASHLIGHT_PROFILE")!=NULL;
-    int verify=td_verifying&&td_verification_ready&&(trace||td_framecount>10);
-    if((!verify&&!td_perf_enabled())||section<0||section>=9)return;
+    LARGE_INTEGER now;static int trace=-1;int verify;
+    if(trace<0)trace=td_verifying&&getenv("TUINDUKE_FLASHLIGHT_PROFILE")!=NULL;
+    verify=td_verifying&&td_verification_ready&&(trace||td_framecount>10);
+    if((!verify&&!td_perf_enabled())||section<0||section>=13)return;
     QueryPerformanceCounter(&now);
     if(begin)td_scope_start[section]=now;
     else {td_perf_scope(section,(double)(now.QuadPart-td_scope_start[section].QuadPart)*1000.0/td_frequency.QuadPart);
@@ -724,7 +725,7 @@ void td_present(void)
         td_blood_report();
         td_wind_report();td_impact_report();
         if(td_perf_enabled())td_perf_dump();
-        {int section;for(section=0;section<9;section++)printf("Render section %d: calls=%lu ms_per_frame=%.4f\n",section,td_scope_count[section],(double)td_scope_elapsed[section]*1000.0/td_frequency.QuadPart/max(1L,td_profile_frames));}
+        {int section;for(section=0;section<13;section++)printf("Render section %d: calls=%lu ms_per_frame=%.4f\n",section,td_scope_count[section],(double)td_scope_elapsed[section]*1000.0/td_frequency.QuadPart/max(1L,td_profile_frames));}
         printf("Slope lookup bounds: min=%ld max=%ld formerly_outside_2048=%ld\n",td_slope_min,td_slope_max,td_slope_old_overflows);
         f=fopen("playable-smoke.txt","w");if(f){fprintf(f,"Presented %d original engine frames; mode %ld x %ld; player mode %ld\n",td_framecount,xres,yres,(long)ps[0].gm);
             if(td_profile_frames)fprintf(f,"profile_frames=%ld\nrender_ms=%.4f\npresentation_ms=%.4f\n",td_profile_frames,td_profile_render/td_profile_frames,td_profile_post/td_profile_frames);

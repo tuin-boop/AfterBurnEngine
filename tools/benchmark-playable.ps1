@@ -1,4 +1,4 @@
-param([string]$Name='current',[int]$Frames=90,[int]$Width=1280,[int]$Height=720,[int]$Fixture=1046,[switch]$GPU,[string]$Scene,[switch]$ExactLighting,[switch]$CompactHUD,[int]$Weapon=-1,[int]$FrameLimit=-1,[switch]$SecurityAudit,[int]$Lights=1,[ValidateRange(0,1)][int]$Monsters=0,[switch]$Move,[switch]$Door,[switch]$Reference,[switch]$FrameHashes,[switch]$ControlAudit,[switch]$OldBleed,[int]$Bloom=40,[int]$RoomContrast=-1,[switch]$XBRZ,[ValidateRange(1,4)][int]$XBRZStrength=1,[switch]$HQ4X,[switch]$FilterCapture,[switch]$TextureFilter,[switch]$NearestArt,[int]$ArtScope=0,[switch]$VideoAudit,[int]$ArtCacheMB=96,[switch]$ArtClockWrap,[switch]$MissingArtCache,[int]$ColorBleed=-1,[int]$Episode=0,[int]$Level=0,[switch]$SpawnView,[switch]$Gameplay,[switch]$Idle,[switch]$MenuVoice,[switch]$ColorAudit,[switch]$EpisodeMenu,[int]$MenuSkill=-1,[int]$SaveSlot=-1,[ValidateRange(-1,2)][int]$WorldRenderer=-1,[ValidateRange(-1,2)][int]$WorldFields=-1,[switch]$Walk,[ValidateRange(5,600)][int]$TimeoutSeconds=45,[string]$RuntimeDirectory='',[switch]$BloodCombat,[ValidateRange(-1,2)][int]$BloodStyle=-1,[switch]$Voxels)
+param([string]$Name='current',[int]$Frames=90,[int]$Width=1280,[int]$Height=720,[int]$Fixture=1046,[switch]$GPU,[string]$Scene,[switch]$ExactLighting,[switch]$CompactHUD,[int]$Weapon=-1,[int]$FrameLimit=-1,[switch]$SecurityAudit,[int]$Lights=1,[ValidateRange(0,1)][int]$Monsters=0,[switch]$Move,[switch]$Door,[switch]$Reference,[switch]$FrameHashes,[switch]$ControlAudit,[switch]$OldBleed,[int]$Bloom=40,[int]$RoomContrast=-1,[switch]$XBRZ,[ValidateRange(1,4)][int]$XBRZStrength=1,[switch]$HQ4X,[switch]$FilterCapture,[switch]$TextureFilter,[switch]$NearestArt,[int]$ArtScope=0,[switch]$VideoAudit,[int]$ArtCacheMB=96,[switch]$ArtClockWrap,[switch]$MissingArtCache,[int]$ColorBleed=-1,[int]$Episode=0,[int]$Level=0,[switch]$SpawnView,[switch]$Gameplay,[switch]$Idle,[switch]$MenuVoice,[switch]$ColorAudit,[switch]$EpisodeMenu,[int]$MenuSkill=-1,[int]$SaveSlot=-1,[ValidateRange(-1,2)][int]$WorldRenderer=-1,[ValidateRange(-1,2)][int]$WorldFields=-1,[switch]$Walk,[ValidateRange(5,600)][int]$TimeoutSeconds=45,[string]$RuntimeDirectory='',[switch]$BloodCombat,[ValidateRange(-1,2)][int]$BloodStyle=-1,[switch]$Voxels,[switch]$Performance)
 $ErrorActionPreference='Stop'
 $taskRoot=Split-Path -Parent $PSScriptRoot
 $output=Join-Path $taskRoot 'build/playable'
@@ -47,6 +47,7 @@ if($TextureFilter -or $NearestArt){$start.EnvironmentVariables['TUINDUKE_TEST_TE
 if($NearestArt){$start.EnvironmentVariables['TUINDUKE_TEST_TEXTURE_NEAREST']='1'}
 if($ArtScope){$start.EnvironmentVariables['TUINDUKE_TEST_ART_SCOPE']=[string]$ArtScope}
 if($VideoAudit){$start.EnvironmentVariables['TUINDUKE_VIDEO_AUDIT']='1'}
+if($Performance){$start.EnvironmentVariables['TUINDUKE_TEST_PERF']='1'}
 if($ArtCacheMB -ne 96){$start.EnvironmentVariables['TUINDUKE_TEST_ART_BUDGET_MB']=[string]$ArtCacheMB}
 if($ArtClockWrap){$start.EnvironmentVariables['TUINDUKE_TEST_ART_CLOCK_WRAP']='1'}
 if($MissingArtCache){$start.EnvironmentVariables['TUINDUKE_TEST_ART_CACHE']='__verification_missing_hq4x_cache__.bin'}
@@ -70,6 +71,7 @@ foreach($file in 'playable-smoke.txt','original-engine-frame.bmp','presented-fra
  Copy-Item -LiteralPath (Join-Path $output $file) -Destination (Join-Path $artifacts "$Name-$file") -Force
 }
 if($FrameHashes){Copy-Item (Join-Path $output 'frame-hashes.txt') (Join-Path $artifacts "$Name-frame-hashes.txt") -Force}
+if($Performance){Copy-Item (Join-Path $output 'performance.csv') (Join-Path $artifacts "$Name-performance.csv") -Force}
 if($EpisodeMenu){Copy-Item (Join-Path $output 'episode-menu-check.txt') (Join-Path $artifacts "$Name-episode-menu-check.txt") -Force}
 if($ColorAudit){foreach($file in 'color-wash-check.csv','color-wash-check.txt'){Copy-Item (Join-Path $output $file) (Join-Path $artifacts "$Name-$file") -Force}}
 if($VideoAudit){Copy-Item (Join-Path $output 'video-options-check.txt') (Join-Path $artifacts "$Name-video-options-check.txt") -Force}

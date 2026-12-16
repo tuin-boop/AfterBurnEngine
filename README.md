@@ -129,6 +129,8 @@ cache reuse and removal using local assets. Some saved-scene investigations in
 Further technical notes: [GPU world renderer](docs/GPU-WORLD-RENDERER.md),
 [level bake](docs/LEVEL-LIGHT-BAKE.md), and
 [GPU transfers/performance](docs/GPU-TRANSFERS.md).
+The [saved-scene profiling report](docs/PERFORMANCE-INVESTIGATION.md) separates
+world setup, GPU execution/waits, voxel drawing and first-use asset loading.
 
 ## Credits and licenses
 
