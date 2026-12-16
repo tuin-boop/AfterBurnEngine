@@ -110,7 +110,7 @@ void main() {
                 if(v<0){results[id]=dvec4(0.0LF,0.0LF,0.0LF,-1.0LF);return;}
                 if(v!=0){
                     if(e.meta.y!=0.0LF)emitter=oldBleed!=0?0.25LF+0.75LF*emitterDot/distance:0.60LF+0.40LF*max(0.0LF,emitterDot)/distance;
-                    t=1.0LF-d2/r2;t=(oldBleed!=0?t*t:t*(0.6LF+0.4LF*t))*emitter;
+                    t=1.0LF-d2/r2;if(oldBleed==0&&e.color.w>0.0LF){double core=t*t;emitter*=1.0LF+0.4LF*core*core;}t=(oldBleed!=0?t*t:t*(0.6LF+0.4LF*t))*emitter;
                 }
             }
             if(r.position.w!=0.0LF)t=double(float(t));

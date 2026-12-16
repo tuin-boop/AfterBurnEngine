@@ -42,6 +42,7 @@ unsigned long *td_process_frame(unsigned char *pixels,unsigned char *pal,long wi
         packed[p]=(r<<16)|(g<<8)|b;
         high=max(r,max(g,b));low=min(r,min(g,b));threshold=(high-low>64)?112:196;
         weight=high>threshold?(high-threshold)*256/(256-threshold):0;
+        if(high-low<=64&&high>230)weight=weight*(256+(high-230)*2)/256;
         emission[p][0]=r*weight/(256*16);emission[p][1]=g*weight/(256*16);emission[p][2]=b*weight/(256*16);
     }
     for(p=0;p<count;p++)output[p]=packed[pixels[p]];
@@ -54,13 +55,14 @@ unsigned long *td_process_frame(unsigned char *pixels,unsigned char *pal,long wi
     }
     blur(glow,scratch,w,h,2,0);blur(scratch,soft,w,h,2,1);
     blur(soft,scratch,w,h,4,0);blur(scratch,glow,w,h,4,1);
+    for(p=0;p<w*h*3;p++)glow[p]=(soft[p]*7+glow[p]*3)/10;
     for(y=0;y<=world_bottom;y++)for(x=0;x<width;x++) {
         ix=x/4;iy=y/4;fx=x&3;fy=y&3;nextx=min(w-1,ix+1);nexty=min(h-1,iy+1);
         color=0;p=pixels[y*width+x];
         for(c=0;c<3;c++) {
             a=glow[(iy*w+ix)*3+c]*(4-fx)*(4-fy)+glow[(iy*w+nextx)*3+c]*fx*(4-fy)
               +glow[(nexty*w+ix)*3+c]*(4-fx)*fy+glow[(nexty*w+nextx)*3+c]*fx*fy;
-            v=lookup[p][c]+bloom_gain[a];color=(color<<8)|min(255,v);
+            v=lookup[p][c]+bloom_gain[min(4096,a)];color=(color<<8)|min(255,v);
         }
         output[y*width+x]=color;
     }

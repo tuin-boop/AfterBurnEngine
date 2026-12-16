@@ -52,12 +52,13 @@ int __cdecl tdms_light_test(int action,int index)
     if(!td_verifying)return 0;
     switch(action){
     case 0:return checkhitswitch(0,index,1);
-    case 1:for(i=0;i<64;i++)moveeffectors();return 1;
+    case 1:for(i=0;i<64;i++){totalclock+=4;moveeffectors();td_frame_lights();}return 1;
     case 2:return checkhitceiling((short)index);
     case 3:a=&wall[index];b=&wall[a->point2];x=(a->x+b->x)/2;y=(a->y+b->y)/2;z=ps[0].posz;checkhitwall(ps[0].i,(short)index,x,y,z,SHOTSPARK1);return 1;
     case 4:checkhitsprite((short)index,ps[0].i);return 1;
     case 6:global_random=0;moveeffectors();return 1;
     case 7:global_random=8*(sprite[index].hitag+1);moveeffectors();return 1;
+    case 9:totalclock+=4;moveeffectors();return 1;
     }
     return 0;
 }

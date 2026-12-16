@@ -17,6 +17,8 @@ The game project and executable are still named **TuinDuke Enhanced**.
   including animated monitors, signs, switches and temporary explosion spill.
 - Native room switches and flicker control physical lamp bleed; destroyed lamps
   stop emitting. Includes an inventory tool for bundled-map lamp coverage.
+- Lamp halos, stronger local light pools and brief fluorescent ignition, with
+  softer geometry shadow edges on eligible ceiling panels.
 - Level-load lighting bakes, cached geometry queries, optional GPU world drawing,
   GPU bloom and presentation, with original CPU rendering and fallback paths.
 - **F** toggles a warm flashlight with a bright center, soft spill and distance

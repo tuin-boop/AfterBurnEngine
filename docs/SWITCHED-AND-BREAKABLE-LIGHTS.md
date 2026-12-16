@@ -58,7 +58,7 @@ The test calls original switch, effector and damage routines. Both CPU and GPU
 paths passed identical source/spill audits with bloom disabled:
 
 - A real E1L1 switch cycles its linked lamp on/off/on. On-source strength was
-  37.4123 and off-source strength was zero; sampled spill changed from 6.9634 to
+  37.4123 and off-source strength was zero; sampled spill changed from 9.2942 to
   zero, exercising the lighting cache rather than just changing a texture.
 - Native flicker changed fixture strength from 24.3 to zero.
 - All six ceiling and six wall break families become their original broken
@@ -70,3 +70,28 @@ paths passed identical source/spill audits with bloom disabled:
 Episode 2 loading and a normal 2560×1440 street rendering check also passed.
 Tests are bounded, use the isolated runtime, and do not write player saves or
 settings. They do not establish a campaign-wide frame-rate guarantee.
+
+## Lamp appearance
+
+Switched fluorescent panels briefly pulse during their first 0.3 seconds, then
+settle. Other switched bulbs rise smoothly. Switching off has a short fade;
+destruction cuts emission immediately. Lamps already on when loading a level or
+save start settled. These changes affect rendered emission, not gameplay timing.
+
+Physical lamps concentrate up to 40% more light near their source while retaining
+the existing radius and outer bleed. Eligible single-source ceiling panels use
+two nearby, half-weight emitters to soften geometry shadow edges. This does not
+add actor shadow maps or change occlusion resolution. Existing bloom passes give
+bright neutral highlights a tighter core and soft halo; source textures remain
+unchanged. Bloom strength remains controlled by the existing option.
+
+`tools/verify-lamp-visuals.ps1` captures off/ignition/rise/on states, checks GPU
+lighting against CPU node evaluation, checks source capacity, and profiles a
+fixed 1440p street view against a verification-only legacy visual mode. Local
+80-frame medians after 20 warm-up frames were 9.214 ms per frame with the new
+visuals versus 9.233 ms before (render: 8.371 versus 8.400 ms). This is effectively
+unchanged performance in that scene, not a general speed-up claim. The local
+E1L1 capture had six paired panels and no source overflow. Native CPU/GPU switch
+and destruction tests, Episode 2 loading, CPU bloom fallback and a 180-frame
+combat/audio check passed; the audio check reported zero invalid audio,
+underruns or write errors.

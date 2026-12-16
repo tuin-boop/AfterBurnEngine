@@ -98,6 +98,7 @@ static int failed_filter_mode;
 static unsigned long *readback;
 static unsigned char old_palette[1024];
 static int palette_valid,hq_lut_ready;
+static int lamp_halo=1;
 int td_gpu_enabled=1;
 
 static const char *vertex=
@@ -106,14 +107,15 @@ static const char *decode=
  "uniform sampler2D indexed,palette;varying vec2 uv;"
  "vec3 colorAt(vec2 p){float i=floor(texture2D(indexed,p).r*255.0+0.5);return texture2D(palette,vec2((i+0.5)/256.0,0.5)).rgb;}";
 static const char *extract=
- "uniform vec2 pixel;uniform float worldLimit;void main(){vec3 sum=vec3(0.0);"
+ "uniform vec2 pixel;uniform float worldLimit,lampHalo;void main(){vec3 sum=vec3(0.0);"
  "for(int y=0;y<4;y++)for(int x=0;x<4;x++){vec2 p=uv+(vec2(x,y)-1.5)*pixel;"
  "vec3 c=colorAt(p);float hi=max(c.r,max(c.g,c.b)),lo=min(c.r,min(c.g,c.b));"
  "float threshold=mix(0.77,0.44,step(0.25,hi-lo));float knee=smoothstep(threshold,1.0,hi);"
- "if(p.y<=worldLimit)sum+=c*knee;}gl_FragColor=vec4(sum/16.0,1.0);}";
+ "float core=1.0+lampHalo*0.20*(1.0-step(0.25,hi-lo))*smoothstep(0.90,1.0,hi);"
+ "if(p.y<=worldLimit)sum+=c*knee*core;}gl_FragColor=vec4(sum/16.0,1.0);}";
 static const char *blur=
- "uniform sampler2D image;uniform vec2 direction;varying vec2 uv;"
- "void main(){vec3 c=vec3(0.0);float w=0.0;for(int i=-4;i<=4;i++){float k=exp(-float(i*i)/8.0);"
+ "uniform sampler2D image;uniform vec2 direction;uniform float lampHalo;varying vec2 uv;"
+ "void main(){vec3 c=vec3(0.0);float w=0.0;for(int i=-4;i<=4;i++){float d=float(i*i);float k=mix(exp(-d/8.0),0.70*exp(-d/3.0)+0.30*exp(-d/10.0),lampHalo);"
  "c+=texture2D(image,uv+float(i)*direction).rgb*k;w+=k;}gl_FragColor=vec4(c/w,1.0);}";
 static const char *composite=
  "uniform sampler2D glow;uniform float strength,worldLimit;void main(){vec3 c=colorAt(uv);"
@@ -514,7 +516,7 @@ int td_gpu_attach(void *handle)
     LOAD(GenFramebuffers,1);LOAD(DeleteFramebuffers,1);LOAD(BindFramebuffer,1);LOAD(FramebufferTexture2D,1);LOAD(CheckFramebufferStatus,1);
 #undef LOAD
     if(td_verifying&&getenv("TUINDUKE_TEST_GPU_FAIL"))goto fail;
-    programs[0]=program(decode,extract);programs[1]=program(blur,NULL);programs[2]=program(decode,composite);programs[3]=program(copy,NULL);
+    lamp_halo=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_LAMP_VISUALS"));programs[0]=program(decode,extract);programs[1]=program(blur,NULL);programs[2]=program(decode,composite);programs[3]=program(copy,NULL);
     for(i=0;i<4;i++)if(!programs[i])goto fail;
     glDisable(GL_DITHER);glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);glPixelStorei(GL_UNPACK_ALIGNMENT,1);glPixelStorei(GL_PACK_ALIGNMENT,1);
     glGenTextures(8,textures);pGenFramebuffers(5,fbos);
@@ -536,6 +538,7 @@ static void use(GLuint p)
 {
     pUseProgram(p);pUniform1i(pGetUniformLocation(p,"indexed"),0);pUniform1i(pGetUniformLocation(p,"palette"),1);
     pUniform1i(pGetUniformLocation(p,"LUT"),3);pUniform1i(pGetUniformLocation(p,"glow"),2);pUniform1i(pGetUniformLocation(p,"image"),0);
+    pUniform1f(pGetUniformLocation(p,"lampHalo"),(float)lamp_halo);
 }
 static int resize(int w,int h)
 {
