@@ -979,6 +979,7 @@ static int td_static_wall_lights(int wi,int sect)
 }
 int td_wall_lights(int wi,int sect)
 {
+    if(wi<0||wi>=numwalls)return 0;
     if(td_static_wall_lights(wi,sect))return 1;
     return td_flashlight_active()&&wi>=0&&wi<numwalls&&sect>=0&&sect<numsectors?2:0;
 }

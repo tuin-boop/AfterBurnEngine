@@ -47,6 +47,7 @@ void td_loading_messages(void);
 extern int td_light_loading;
 void td_slope_bounds_audit(long,long);
 void td_frame_begin(void);
+void td_verify_weapon_pose(short player);
 void td_blood_combat_verify(void);
 long td_smooth_ratio(long ratio);
 void td_assets_load(void);

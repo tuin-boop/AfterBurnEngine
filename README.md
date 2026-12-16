@@ -146,6 +146,8 @@ Further technical notes: [GPU world renderer](docs/GPU-WORLD-RENDERER.md),
 [GPU transfers/performance](docs/GPU-TRANSFERS.md).
 The [saved-scene profiling report](docs/PERFORMANCE-INVESTIGATION.md) separates
 world setup, GPU execution/waits, voxel drawing and first-use asset loading.
+The [map sweep](docs/MAP-PERFORMANCE-SWEEP.md) covers teleport profiling across
+all bundled maps and the exact-image checks for optimized opaque walls.
 
 ## Credits and licenses
 

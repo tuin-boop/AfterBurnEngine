@@ -84,7 +84,13 @@ Quad projectQuad(uint sampleId,uint side){
   fx=paletteDivide(u-u0,128.0LF);fy=paletteDivide(z-gz,2048.0LF);
   for(int edge=0;edge<2;edge++){
    u=u0+double(edge)*128.0LF;precise double ratio=axis?paletteDivide(u-c.p1.z,c.p2.x):paletteDivide(u-c.p1.w,c.p2.y);ratio=clamp(ratio,0.0LF,1.0LF);
-   ivec2 xy=ivec2(int(c.p1.z+ratio*c.p2.x+c.p0.w*2.0LF),int(c.p1.w+ratio*c.p2.y+c.p1.x*2.0LF));
+   // Preserve the CPU's separate multiply/add rounding before truncation.
+   // Contracting this expression in only one shader phase changes boundary
+   // nodes such as 127.99999999999999 into 128 and breaks node lookup.
+   precise double edgeX=ratio*c.p2.x,edgeY=ratio*c.p2.y;
+   edgeX=c.p1.z+edgeX;edgeY=c.p1.w+edgeY;
+   edgeX=edgeX+c.p0.w*2.0LF;edgeY=edgeY+c.p1.x*2.0LF;
+   ivec2 xy=ivec2(int(edgeX),int(edgeY));
    if(edge==0)q.low=ivec4(xy,int(gz),int(c.e.z));else q.high=xy;
   }q.wall=true;
   normal=dvec3(c.p0.w,c.p1.x,0);point=dvec3(c.p0.x,c.p0.y,z);
@@ -125,7 +131,12 @@ dvec3 interpolateField(uint sampleId,uint first,uint destination,out bool failed
  precise dvec3 rgb=dvec3(0);precise double weights=0.0LF;bool projected=false;failed=false;Quad quad=projectQuad(sampleId,first/4u);
  for(uint corner=0u;corner<4u;corner++){
   Query q=quadNode(quad,corner);if(!q.valid)continue;projected=true;uint n=findNode(q);
-  if(n>=NODE_CAP){failed=true;continue;}uint a=REQUEST_BASE+n*16u;if(field[a+10u]==0u)continue;
+  if(n>=NODE_CAP){
+#ifdef WORLD_AUDIT
+   if(atomicCompSwap(field[8],0u,sampleId*8u+first+corner+1u)==0u){field[9]=uint(q.key.x);field[10]=uint(q.key.y);field[11]=uint(q.key.z);field[12]=uint(q.key.w);field[13]=uint(int(q.normal.x*65536.0LF));field[14]=uint(int(q.normal.y*65536.0LF));field[15]=uint(int(q.normal.z*65536.0LF));}
+#endif
+   failed=true;continue;
+  }uint a=REQUEST_BASE+n*16u;if(field[a+10u]==0u)continue;
   weights+=q.weight;rgb+=dvec3(uintBitsToFloat(field[a+11u]),uintBitsToFloat(field[a+12u]),uintBitsToFloat(field[a+13u]))*q.weight;
  }
  if(weights>0.00001LF)rgb=dvec3(paletteDivide(rgb.x,weights),paletteDivide(rgb.y,weights),paletteDivide(rgb.z,weights));
@@ -257,13 +268,14 @@ int registeredNodeMatch(uint a,Query q){
 void registerNode(Query q,uint queryId){
  if(!q.valid)return;uint h=nodeHash(q),slot=h&(NODE_CAP-1u);bool collision=false;
  for(uint probe=0u;probe<32u;probe++,slot=(slot+1u)&(NODE_CAP-1u)){
-  uint a=HASH_BASE+slot*3u,old=field[a];
-  // An owner still publishing its representative may cause a harmless duplicate.
-  // Keep probing instead of spinning on another invocation in the same warp.
-  if(old==h){int match=registeredNodeMatch(a,q);if(match==1){atomicMin(field[a+1u],queryId);return;}collision=collision||match==0;continue;}
-  if(old!=0u)continue;old=atomicCompSwap(field[a],0u,h);
-  if(old==0u){uint n=atomicAdd(field[0],1u);if(n>=NODE_CAP){atomicOr(field[1],1u);return;}field[a+2u]=n;field[COMPACT_BASE+n]=slot;atomicMin(field[a+1u],queryId);if(collision)atomicAdd(field[7],1u);return;}
-  if(old==h){int match=registeredNodeMatch(a,q);if(match==1){atomicMin(field[a+1u],queryId);return;}collision=collision||match==0;}
+  uint a=HASH_BASE+slot*3u;
+  // Publish an immutable query reference atomically. Peers can compare its
+  // complete key immediately, even before this invocation writes the hint
+  // and compact index. No spin or duplicate reservation is needed.
+  uint previous=atomicCompSwap(field[a+1u],0xffffffffu,queryId);
+  if(previous==0xffffffffu){field[a]=h;uint n=atomicAdd(field[0],1u);if(n>=NODE_CAP){atomicOr(field[1],1u);return;}field[a+2u]=n;field[COMPACT_BASE+n]=slot;if(collision)atomicAdd(field[7],1u);return;}
+  uint hint=field[a];if(hint!=0u&&hint!=h)continue;
+  int match=registeredNodeMatch(a,q);if(match==1){atomicMin(field[a+1u],queryId);return;}collision=collision||hint==h;
  }atomicOr(field[1],2u);
 }
 // Original slopevlin's palette byte becomes the next y increment's low
@@ -299,6 +311,18 @@ void main(){
  // separate CPU readbacks from the much larger field and light buffers.
  if(phase==19){
   if(id==0u){uint a=(uint(pixelCount)+3u)/4u+64u;
+#ifdef WORLD_AUDIT
+   uint trace=(uint(pixelCount)+3u)/4u;
+   for(uint j=0u;j<8u;j++)pixels[trace+44u+j]=fieldMode!=0?field[8u+j]:0u;
+   for(uint j=52u;j<64u;j++)pixels[trace+j]=0u;
+   if(fieldMode!=0&&field[8]!=0u){
+    Query repro=queryNode(field[8]-1u),missing;missing.key=ivec4(field[9],field[10],field[11],field[12]);missing.normal=dvec3(ivec3(field[13],field[14],field[15]))/65536.0LF;
+    pixels[trace+52u]=uint(repro.key.x);pixels[trace+53u]=uint(repro.key.y);pixels[trace+54u]=uint(repro.key.z);pixels[trace+55u]=uint(repro.key.w);
+    // The node hash storage has become the color table by this phase.
+    // Report the captured query and its reprojection without rereading it.
+    pixels[trace+56u]=nodeHash(repro);pixels[trace+57u]=nodeHash(missing);
+   }
+#endif
    for(uint j=0u;j<8u;j++)pixels[a+j]=field[j];
    for(uint j=0u;j<6u;j++)pixels[a+8u+j]=0u;
    if(fieldMode!=0&&tailLight>=0&&tailLight<lightCount)for(uint j=0u;j<3u;j++){

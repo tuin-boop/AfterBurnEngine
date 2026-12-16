@@ -201,8 +201,44 @@ long td_world_visibility(long original,int sect)
     }
     return td_visibility_value(original,sect,td_lighting_enabled,legacy);
 }
+static void td_camera_tour_tick(void)
+{
+    typedef struct {int sect;long x,y,angle,horizon;} TDTourPose;
+    static TDTourPose poses[32];static int loaded,count,span,last=-1,step;int index,valid;long cz,fz,z;FILE *f;struct player_struct *p=&ps[0];TDTourPose *v;
+    if(!td_verifying||!td_verification_ready||!getenv("TUINDUKE_CAMERA_TOUR"))return;
+    if(!loaded){loaded=1;f=fopen(getenv("TUINDUKE_CAMERA_TOUR"),"r");if(!f||fscanf(f,"%d %d",&count,&span)!=2||count<1||count>32||span<4){fputs("Invalid camera tour header\n",stderr);exit(3);}
+        for(index=0;index<count;index++)if(fscanf(f,"%d %ld %ld %ld %ld",&poses[index].sect,&poses[index].x,&poses[index].y,&poses[index].angle,&poses[index].horizon)!=5){fputs("Invalid camera tour pose\n",stderr);exit(3);}fclose(f);
+    }
+    index=step/span;step++;index=min(index,count-1);if(index==last)return;last=index;v=&poses[index];
+    valid=v->sect>=0&&v->sect<numsectors&&inside(v->x,v->y,(short)v->sect);
+    if(valid){getzsofslope((short)v->sect,v->x,v->y,&cz,&fz);valid=fz-cz>=(40L<<8);}
+    if(!valid){printf("Camera tour: pose=%d perf=%lu valid=0 sector=%d\n",index,td_perf_frame_id(),v->sect);return;}
+    z=fz-(38L<<8);
+    p->posx=p->oposx=myx=omyx=v->x;p->posy=p->oposy=myy=omyy=v->y;p->posz=p->oposz=myz=omyz=z;p->cursectnum=mycursectnum=(short)v->sect;
+    p->ang=p->oang=myang=omyang=v->angle&2047;p->horiz=p->ohoriz=myhoriz=omyhoriz=v->horizon;
+    p->look_ang=p->rotscrnang=0;p->newowner=-1;p->over_shoulder_on=0;p->horizoff=p->ohorizoff=myhorizoff=omyhorizoff=0;ud.camerasprite=-1;
+    p->truecz=cz;p->truefz=fz;hittype[p->i].ceilingz=cz;hittype[p->i].floorz=fz;
+    setsprite(p->i,v->x,v->y,z+(38L<<8));changespritesect(p->i,(short)v->sect);
+    printf("Camera tour: pose=%d perf=%lu valid=1 sector=%d camera=%ld,%ld,%ld,%ld,%ld\n",index,td_perf_frame_id(),v->sect,v->x,v->y,z,v->angle&2047,v->horizon);
+}
+void td_verify_weapon_pose(short player)
+{
+    struct player_struct *p;
+    if(!td_verifying||!td_verification_ready||!getenv("TUINDUKE_TEST_STABLE_WEAPON")||player<0||player>=MAXPLAYERS)return;
+    p=&ps[player];sprite[p->i].shade=0;p->weapon_sway=p->weapon_ang=p->hard_landing=0;
+    p->fist_incs=p->knuckle_incs=p->kickback_pic=p->quick_kick=p->knee_incs=0;p->last_weapon=-1;p->weapon_pos=0;
+}
 void td_frame_begin(void){
     td_perf_begin();
+    td_camera_tour_tick();
+    if(td_verifying&&td_verification_ready&&getenv("TUINDUKE_TEST_WEAPON")){
+        /* Spawn/save views return before fixture-view setup. Apply the same
+           explicit weapon override here so their timed intro cannot vary with
+           renderer speed in image comparisons. */
+        static int done;if(!done){struct player_struct *p=&ps[0];int weapon=max(0,min(MAX_WEAPONS-1,atoi(getenv("TUINDUKE_TEST_WEAPON"))));done=1;
+            p->curr_weapon=weapon;p->gotweapon[weapon]=1;p->ammo_amount[weapon]=50;p->fist_incs=p->knuckle_incs=p->kickback_pic=0;p->last_weapon=-1;p->weapon_pos=0;
+        }
+    }
     td_watch_start();td_progress=GetTickCount();td_watch_stage="frame preparation";
     if(td_verifying&&getenv("TUINDUKE_TIMER_AUDIT")){static int done;if(!done){done=1;td_timer_verify();}}
     if(td_verifying&&getenv("TUINDUKE_TEST_HANG_DIAGNOSTIC")&&atoi(getenv("TUINDUKE_TEST_HANG_DIAGNOSTIC"))==1&&td_framecount==4)Sleep(11500);

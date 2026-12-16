@@ -433,7 +433,7 @@ int td_gpu_world_draw(const TDWorldBatch *b)
     stamp=world_clock();world_read_detail[1]+=stamp-clock;if(td_perf_enabled())world_perf_collect(perf_timed,stamp-clock);clock=stamp;
     if(td_verifying&&getenv("TUINDUKE_WORLD_AUDIT_PIXEL")){
         unsigned long trace[64];memcpy(trace,read_data+((pixels+3)&~3L),256);
-        printf("World pixel trace:");for(i=0;i<44;i++)printf(" %lu",trace[i]);printf("\n");
+        printf("World pixel trace:");for(i=0;i<64;i++)printf(" %lu",trace[i]);printf("\n");
     }
     if(b->field_mode>=2){unsigned long guard[8];memcpy(guard,read_data+((pixels+3)&~3L)+256,32);world_end_views++;world_end_nodes+=guard[5];world_end_exact+=guard[2];world_end_baked+=guard[6];world_node_collisions+=guard[7];if(guard[1]||guard[3]){printf("GPU world scene requires original CPU replay (flags %lu/%lu)\n",guard[1],guard[3]);pBindBuffer(0x90D2,0);return -1;}}
     if(b->field_mode&&b->tail_light>=0)memcpy(b->tail_rgb,read_data+((pixels+3)&~3L)+288,24);

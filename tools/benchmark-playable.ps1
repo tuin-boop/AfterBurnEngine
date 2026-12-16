@@ -1,4 +1,4 @@
-param([string]$Name='current',[int]$Frames=90,[int]$Width=1280,[int]$Height=720,[int]$Fixture=1046,[switch]$GPU,[string]$Scene,[switch]$ExactLighting,[switch]$CompactHUD,[int]$Weapon=-1,[int]$FrameLimit=-1,[switch]$SecurityAudit,[int]$Lights=1,[ValidateRange(0,1)][int]$Monsters=0,[switch]$Move,[switch]$Door,[switch]$Reference,[switch]$FrameHashes,[switch]$ControlAudit,[switch]$OldBleed,[int]$Bloom=40,[int]$RoomContrast=-1,[switch]$XBRZ,[ValidateRange(1,4)][int]$XBRZStrength=1,[switch]$HQ4X,[switch]$FilterCapture,[switch]$TextureFilter,[switch]$NearestArt,[int]$ArtScope=0,[switch]$VideoAudit,[int]$ArtCacheMB=96,[switch]$ArtClockWrap,[switch]$MissingArtCache,[int]$ColorBleed=-1,[int]$Episode=0,[int]$Level=0,[switch]$SpawnView,[switch]$Gameplay,[switch]$Idle,[switch]$MenuVoice,[switch]$ColorAudit,[switch]$EpisodeMenu,[int]$MenuSkill=-1,[int]$SaveSlot=-1,[ValidateRange(-1,2)][int]$WorldRenderer=-1,[ValidateRange(-1,2)][int]$WorldFields=-1,[switch]$Walk,[ValidateRange(5,600)][int]$TimeoutSeconds=45,[string]$RuntimeDirectory='',[switch]$BloodCombat,[ValidateRange(-1,2)][int]$BloodStyle=-1,[switch]$Voxels,[switch]$Performance)
+param([string]$Name='current',[int]$Frames=90,[int]$Width=1280,[int]$Height=720,[int]$Fixture=1046,[switch]$GPU,[string]$Scene,[switch]$ExactLighting,[switch]$CompactHUD,[int]$Weapon=-1,[int]$FrameLimit=-1,[switch]$SecurityAudit,[int]$Lights=1,[ValidateRange(0,1)][int]$Monsters=0,[switch]$Move,[switch]$Door,[switch]$Reference,[switch]$FrameHashes,[switch]$ControlAudit,[switch]$OldBleed,[int]$Bloom=40,[int]$RoomContrast=-1,[switch]$XBRZ,[ValidateRange(1,4)][int]$XBRZStrength=1,[switch]$HQ4X,[switch]$FilterCapture,[switch]$TextureFilter,[switch]$NearestArt,[int]$ArtScope=0,[switch]$VideoAudit,[int]$ArtCacheMB=96,[switch]$ArtClockWrap,[switch]$MissingArtCache,[int]$ColorBleed=-1,[int]$Episode=0,[int]$Level=0,[switch]$SpawnView,[switch]$Gameplay,[switch]$Idle,[switch]$MenuVoice,[switch]$ColorAudit,[switch]$EpisodeMenu,[int]$MenuSkill=-1,[int]$SaveSlot=-1,[ValidateRange(-1,2)][int]$WorldRenderer=-1,[ValidateRange(-1,2)][int]$WorldFields=-1,[switch]$Walk,[ValidateRange(5,600)][int]$TimeoutSeconds=45,[string]$RuntimeDirectory='',[switch]$BloodCombat,[ValidateRange(-1,2)][int]$BloodStyle=-1,[switch]$Voxels,[switch]$Performance,[switch]$AllowCPUReplay,[switch]$NoCaptureArtifacts)
 $ErrorActionPreference='Stop'
 $taskRoot=Split-Path -Parent $PSScriptRoot
 $output=Join-Path $taskRoot 'build/playable'
@@ -65,9 +65,13 @@ $geometryLog=Get-Content (Join-Path $output 'engine.log') -Raw
 if($geometryLog -match 'Geometry clipping:[^\r\n]* errors=([1-9]\d*)'){throw "Geometry clipping audit failed: $($Matches[1]) mismatches."}
 if($WorldRenderer -gt 0){
  $worldLog=Get-Content (Join-Path $output 'engine.log') -Raw
- if($worldLog -notmatch 'GPU world summary: views=\d+ draws=[1-9]\d* '){throw 'Requested GPU world drawing was not used; refusing to label this a GPU-world measurement.'}
+ if($worldLog -notmatch 'GPU world summary: views=\d+ draws=[1-9]\d* '){
+  if(!$AllowCPUReplay -or $worldLog -notmatch 'GPU world summary: views=[1-9]\d* '){throw 'Requested GPU world drawing was not used; refusing to label this a GPU-world measurement.'}
+  Write-Output 'GPU scene attempts used CPU replay; reported timings include that fallback.'
+ }
 }
 foreach($file in 'playable-smoke.txt','original-engine-frame.bmp','presented-frame.bmp','engine.log'){
+ if($NoCaptureArtifacts -and $file.EndsWith('.bmp')){continue}
  Copy-Item -LiteralPath (Join-Path $output $file) -Destination (Join-Path $artifacts "$Name-$file") -Force
 }
 if($FrameHashes){Copy-Item (Join-Path $output 'frame-hashes.txt') (Join-Path $artifacts "$Name-frame-hashes.txt") -Force}

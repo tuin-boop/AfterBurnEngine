@@ -165,6 +165,22 @@ $engine = $engine.Replace('globalshade = (long)sec->ceilingshade;',"globalshade 
 $engine = $engine.Replace('globalshade = (long)sec->floorshade;',"globalshade = td_ambient_shade(sec->floorshade,sec->floorpicnum,sectnum); td_render_sector=sectnum; td_render_ceiling=0;")
 $engine = $engine.Replace('globalshade = sec->ceilingshade;', 'globalshade = td_ambient_shade(sec->ceilingshade,sec->ceilingpicnum,sectnum); td_render_sector=sectnum; td_render_ceiling=1;')
 $engine = $engine.Replace('globalshade = sec->floorshade;', 'globalshade = td_ambient_shade(sec->floorshade,sec->floorpicnum,sectnum); td_render_sector=sectnum; td_render_ceiling=0;')
+# The parallax sky is an infinite background, not the last wall visited by
+# drawalls. Retain its own sector/plane while suppressing wall/flashlight spill.
+$skySignature='parascan (long dax1, long dax2, long sectnum, char dastat, long bunch)'
+if(-not $engine.Contains($skySignature)){throw 'Original parallax scan not found'}
+$engine=$engine.Replace($skySignature,@'
+td_native_parascan(long,long,long,char,long);
+parascan(long dax1,long dax2,long sectnum,char dastat,long bunch)
+{
+    long saved_wall=td_render_wall,saved_sector=td_render_sector,saved_plane=td_render_ceiling;
+    if(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_SKY_LIGHTING")){td_native_parascan(dax1,dax2,sectnum,dastat,bunch);return;}
+    td_render_wall=-1;td_render_sector=sectnum;td_render_ceiling=(dastat==0);
+    td_native_parascan(dax1,dax2,sectnum,dastat,bunch);
+    td_render_wall=saved_wall;td_render_sector=saved_sector;td_render_ceiling=saved_plane;
+}
+td_native_parascan (long dax1, long dax2, long sectnum, char dastat, long bunch)
+'@)
 $engine = $engine.Replace('slopevlin(ylookup[y2]+x+frameoffset,krecipasm(asm3>>3),(long)nptr2,y2-y1+1,globalx1,globaly1);', '{TDWorldSlope ds;ds.destination=ylookup[y1]+x+frameoffset;ds.x=x;ds.top=y1;ds.bottom=y2;ds.original=(long)nptr1;ds.pal=globalpal;ds.tile=globalpicnum;ds.z=asm3;ds.reciprocal=krecipasm(asm3>>3);ds.x1=globalx1;ds.y1=globaly1;ds.x3=globalx3;ds.y3=globaly3;ds.bits=((long)(picsiz[globalpicnum]&15))+(((long)(picsiz[globalpicnum]>>4))<<8);ds.dz=*(float *)&asm2;ds.stride=ylookup[1];if(!td_draw_slope(&ds)){slopevlin(ylookup[y2]+x+frameoffset,ds.reciprocal,td_slope_palettes(x,y1,y2,(long)nptr1,globalpal),y2-y1+1,globalx1,globaly1);td_world_capture(ds.destination,ylookup[1],y2-y1+1,1);}}')
 $engine = $engine.Replace('globalshade = tspr->shade;','td_profile_scope(10,1);globalshade = td_sprite_shade(tspr->shade,tspr->x,tspr->y,(tspr->cstat&(128|32))?tspr->z:tspr->z-(long)tilesizy[tspr->picnum]*tspr->yrepeat*2,tspr->sectnum,tspr->picnum); td_profile_scope(10,0);td_profile_scope(11,1);globalpal=td_sprite_color_palette(globalpal,td_sprite_ambient(),globalshade);td_profile_scope(11,0);')
 # Keep the original voxel rasterizer, extending only its model index and bounds.
@@ -318,7 +334,7 @@ td_lit_wallscan(long x1,long x2,short *uwal,short *dwal,long *swal,long *lwal)
     ynice=(pow2long[picsiz[globalpicnum]>>4]==tsizy);if(ynice)tsizy=(picsiz[globalpicnum]>>4);
     filtered=td_texture_get(globalpicnum,1);hdw=tilesizx[globalpicnum]*4;hdh=tilesizy[globalpicnum]*4;
     setupvlineasm(globalshiftval);
-    baseShade=td_ambient_shade(globalshade,globalpicnum,td_render_sector);
+    baseShade=td_render_wall<0?globalshade:td_ambient_shade(globalshade,globalpicnum,td_render_sector);
     lit=td_wall_lights(td_render_wall,td_render_sector);batch_size=td_wall_batch_size();
     for(x=x1;x<=x2;x++) {
         y1=max(uwal[x],umost[x]);y2=min(dwal[x],dmost[x]);if(y2<=y1)continue;
@@ -351,9 +367,9 @@ td_lit_wallscan(long x1,long x2,short *uwal,short *dwal,long *swal,long *lwal)
 wallscan(long x1,long x2,short *uwal,short *dwal,long *swal,long *lwal)
 {
     long saved=globalshade;
-    if(td_wall_lights(td_render_wall,td_render_sector)||td_texture_active()||td_light_deferred())td_lit_wallscan(x1,x2,uwal,dwal,swal,lwal);
+    if(td_render_wall<0||td_wall_lights(td_render_wall,td_render_sector)||td_texture_active()||td_light_deferred()||td_world_active()||(td_verifying&&getenv("TUINDUKE_TEST_CPU_OPAQUE_REFERENCE")))td_lit_wallscan(x1,x2,uwal,dwal,swal,lwal);
     else {
-        long x,top,bottom;globalshade=td_ambient_shade(saved,globalpicnum,td_render_sector);td_classic_wallscan(x1,x2,uwal,dwal,swal,lwal);
+        long x,top,bottom;globalshade=td_render_wall<0?saved:td_ambient_shade(saved,globalpicnum,td_render_sector);td_classic_wallscan(x1,x2,uwal,dwal,swal,lwal);
         if(td_world_active())for(x=x1;x<=x2;x++){
             top=max(uwal[x],umost[x]);bottom=min(dwal[x],dmost[x]);
             if(bottom>top)td_world_capture(x+frameoffset+ylookup[top],ylookup[1],bottom-top,0);
@@ -458,7 +474,7 @@ $game=$game.Replace('    updateinterpolations();', '    updateinterpolations(); 
 $motionHook="        sect = s->sectnum;`r`n        t1 = T2;t3 = T4;t4 = T5;"
 if(-not $game.Contains($motionHook)){throw 'Monster presentation interpolation hook missing'}
 $game=$game.Replace($motionHook,"        td_monster_motion_render(t,smoothratio);`r`n"+$motionHook)
-$game=$game.Replace('displayweapon(screenpeek);','td_profile_scope(7,1);displayweapon(screenpeek);td_profile_scope(7,0);')
+$game=$game.Replace('displayweapon(screenpeek);','td_profile_scope(7,1);if(td_verifying)td_verify_weapon_pose(screenpeek);displayweapon(screenpeek);td_profile_scope(7,0);')
 $game=$game.Replace('coolgaugetext(screenpeek);','td_profile_scope(8,1);coolgaugetext(screenpeek);td_profile_scope(8,0);')
 $game=$game.Replace('void displayrest(long smoothratio)','void td_classic_displayrest(long smoothratio)')
 $game="void td_classic_displayrest(long);void displayrest(long ratio){td_profile_scope(6,1);td_classic_displayrest(ratio);td_profile_scope(6,0);}`r`n"+$game
