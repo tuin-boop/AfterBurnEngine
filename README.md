@@ -19,6 +19,8 @@ The game project and executable are still named **TuinDuke Enhanced**.
   stop emitting. Includes an inventory tool for bundled-map lamp coverage.
 - Lamp halos, stronger local light pools and brief fluorescent ignition, with
   softer geometry shadow edges on eligible ceiling panels.
+- Surviving lamps spill across open sector boundaries, including after nearby
+  lights break. Native wall and closed-portal visibility still blocks the spill.
 - Level-load lighting bakes, cached geometry queries, optional GPU world drawing,
   GPU bloom and presentation, with original CPU rendering and fallback paths.
 - **F** toggles a warm flashlight with a bright center, soft spill and distance

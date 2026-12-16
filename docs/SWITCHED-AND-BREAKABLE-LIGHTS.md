@@ -95,3 +95,37 @@ E1L1 capture had six paired panels and no source overflow. Native CPU/GPU switch
 and destruction tests, Episode 2 loading, CPU bloom fallback and a 180-frame
 combat/audio check passed; the audio check reported zero invalid audio,
 underruns or write errors.
+
+## Spill across open sectors
+
+The E1L2 bookstore could show a sharp brightness boundary after shooting out one
+ceiling panel. Direct light already considered neighbouring sectors, but native
+SE3/4/12 controllers also changed the entire receiving sector's ambient shade.
+Ceiling emitters additionally excluded nearby ceiling receivers.
+
+Visible physical lamp light from other sectors now recovers that controlled
+shade difference, weighted by the incoming light's strength and colour. Recovery
+fades to zero with incoming illumination; unlit or occluded receivers get none.
+Ceiling panels also provide a weaker, visibility-tested ceiling fill. This is a
+local fill approximation, not a multi-bounce lighting simulation. Original map
+geometry, gameplay shades, circuit state and broken tiles are unchanged. The
+broken lamp still emits zero; only surviving lamps supply the spill.
+
+Both CPU and GPU paths use the same calculation and native visibility rules.
+Changes in controlled shade invalidate cached receiver radiance. Light radii,
+field spacing, texture resolution and shadow intersection precision are retained.
+The implementation applies to all maps through fixture/controller metadata;
+there are no bookstore sector IDs or map-specific overrides in the fix.
+
+`tools/verify-sector-spill.ps1 -SaveSlot 9` uses the local TEST12 save in the
+isolated runtime. Native probes found the surviving lamp in sector 7 reaching
+the broken panel's sector 8: factor 0.652600428886 with the portal open, zero
+after temporarily blocking it, and the same original value after restoring it.
+CPU/GPU reports matched, broken-source emission stayed zero, and 77,000 GPU
+receiver-node comparisons passed against CPU evaluation. Existing native switch,
+destruction, Episode 2 loading and 1440p street checks also passed.
+
+For this fixed 2560x1440 TEST12 view, 80-frame medians after 20 warm-up frames
+were 8.315 ms/frame with the fix versus 8.058 ms with the previous sector-spill
+behaviour (render: 7.426 versus 7.215 ms). This single comparison indicates a small
+cost, not a speed improvement or a guarantee of 144 FPS throughout the campaign.

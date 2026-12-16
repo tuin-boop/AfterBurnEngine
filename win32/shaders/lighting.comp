@@ -86,7 +86,7 @@ int visible(ivec3 a,int first,ivec3 b,int target) {
 void main() {
     uint id=gl_GlobalInvocationID.x;if(cacheClear!=0){if(id<262144u)nextFactors[id].meta=uvec4(0);return;}if(id>=uint(requestCount))return;
     Request r=requests[id];int sector=int(r.normal.w),offset=candidates[sector];
-    precise dvec3 rgb=dvec3(0.0LF);
+    precise dvec3 rgb=dvec3(0.0LF),incoming=dvec3(0.0LF);
     for(int i=0;i<candidates[offset];i++){
         Source e=sources[candidates[offset+1+i]];if(e.normal.w<=0.0LF)continue;
         precise dvec3 d=r.position.xyz-e.position.xyz;d.z/=16.0LF;
@@ -97,7 +97,7 @@ void main() {
         if(receiver){receiverDot=-d.x*r.normal.x-d.y*r.normal.y-d.z*r.normal.z;if(receiverDot<=0.0LF)continue;}
         if(e.meta.y!=0.0LF){
             emitterDot=d.x*e.normal.x+d.y*e.normal.y+d.z*e.normal.z;
-            if(emitterDot<((oldBleed!=0||e.normal.z!=0.0LF)?0.0LF:-16.0LF))continue;
+            if(emitterDot<((oldBleed!=0||e.normal.z!=0.0LF)?0.0LF:-16.0LF)&&!(oldBleed==0&&e.color.w>1.0LF&&e.normal.z==1.0LF))continue;
         }
         precise double distance=max(1.0LF,sqrt(d2));
         if(receiver){t=receiverDot/distance;facing=oldBleed!=0?t:0.40LF+0.60LF*t;}
@@ -109,7 +109,7 @@ void main() {
                 int v=visible(ivec3(e.position.xyz),int(e.meta.x),ivec3(r.position.xyz),sector);
                 if(v<0){results[id]=dvec4(0.0LF,0.0LF,0.0LF,-1.0LF);return;}
                 if(v!=0){
-                    if(e.meta.y!=0.0LF)emitter=oldBleed!=0?0.25LF+0.75LF*emitterDot/distance:0.60LF+0.40LF*max(0.0LF,emitterDot)/distance;
+                    if(e.meta.y!=0.0LF){if(oldBleed==0&&e.color.w>1.0LF&&e.normal.z==1.0LF&&emitterDot<0.0LF)emitter=0.35LF;else emitter=oldBleed!=0?0.25LF+0.75LF*emitterDot/distance:0.60LF+0.40LF*max(0.0LF,emitterDot)/distance;}
                     t=1.0LF-d2/r2;if(oldBleed==0&&e.color.w>0.0LF){double core=t*t;emitter*=1.0LF+0.4LF*core*core;}t=(oldBleed!=0?t*t:t*(0.6LF+0.4LF*t))*emitter;
                 }
             }
@@ -121,6 +121,12 @@ void main() {
         if(t<=0.0LF)continue;
         t*=e.normal.w*facing*double(intensity)/100.0LF;
         rgb.x+=t*e.color.x;rgb.y+=t*e.color.y;rgb.z+=t*e.color.z;
+        if(sectors[sector].extra.w!=0&&e.color.w>0.0LF&&int(e.meta.x)!=sector){incoming.x+=t*e.color.x;incoming.y+=t*e.color.y;incoming.z+=t*e.color.z;}
+    }
+    int shadeBits=sectors[sector].extra.w;
+    if(oldBleed==0&&shadeBits!=0){
+        precise double peak=max(incoming.x,max(incoming.y,incoming.z));
+        if(peak>0.0LF){precise double lift=r.normal.z>0.0LF?double(shadeBits&255):(r.normal.z<0.0LF?double(shadeBits>>8):double(max(shadeBits&255,shadeBits>>8)));precise double scale=lift/max(4.0LF,peak);rgb.x+=incoming.x*scale;rgb.y+=incoming.y*scale;rgb.z+=incoming.z*scale;}
     }
     results[id]=dvec4(rgb,1.0LF);
 }
