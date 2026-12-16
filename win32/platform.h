@@ -118,6 +118,7 @@ extern long td_lighting_clock;
 void td_refresh_screen(int tile);
 extern long td_render_wall,td_render_sector,td_render_ceiling;
 extern int td_lighting_enabled;
+long td_world_visibility(long original,int sector);
 extern int td_color_lighting;
 long td_color_lookup(long palette_index,long ambient,long lit);
 long td_sprite_color_palette(long palette_index,long ambient,long lit);

@@ -172,6 +172,35 @@ static void td_interval_report(FILE *f,const char *label,double *values,long cou
     for(i=0;i<count;i++)sum+=values[i];qsort(values,count,sizeof(double),td_compare_interval);rank=(count*99+99)/100-1;
     fprintf(f,"%s_frames=%ld\n%s_interval_ms=%.4f\n%s_p99_ms=%.4f\n%s_worst_ms=%.4f\n",label,count,label,sum/count,label,values[rank],label,values[count-1]);
 }
+/* Enhanced lighting already models attenuation in world space. Build's
+   additional camera-depth palette darkening otherwise looks like moving
+   shadow bands. Preserve native underwater visibility and the lighting-disabled path. */
+static long td_visibility_value(long original,int sect,int enabled,int legacy)
+{
+    if(sect>=MAXSECTORS)sect-=MAXSECTORS;
+    if(!enabled||legacy||sect<0||sect>=numsectors)return original;
+    if(sector[sect].lotag==2)return original;
+    return 0;
+}
+long td_world_visibility(long original,int sect)
+{
+    static int legacy=-1,audited;
+    if(legacy<0)legacy=td_verifying&&getenv("TUINDUKE_TEST_LEGACY_DISTANCE_SHADE")!=NULL;
+    if(td_verifying&&!audited&&getenv("TUINDUKE_DISTANCE_SHADE_AUDIT")){
+        int i,ordinary=0,water=0,density=0,errors=0;FILE *f;audited=1;
+        for(i=0;i<numsectors;i++){
+            long value=td_visibility_value(512,i,1,0);
+            if(sector[i].lotag==2){water++;if(value!=512)errors++;}
+            else{ordinary++;if(value!=0)errors++;}
+            if(sector[i].visibility)density++;
+            if(td_visibility_value(512,i,0,0)!=512||td_visibility_value(512,i,1,1)!=512)errors++;
+        }
+        if(!ordinary)errors++;
+        f=fopen("distance-shading-check.txt","w");if(f){fprintf(f,"ordinary_sectors=%d\nunderwater_sectors=%d\nnative_density_sectors=%d\nclassic_and_disabled_preserved=1\nerrors=%d\n",ordinary,water,density,errors);fclose(f);}
+        if(errors)exit(3);
+    }
+    return td_visibility_value(original,sect,td_lighting_enabled,legacy);
+}
 void td_frame_begin(void){
     td_perf_begin();
     td_watch_start();td_progress=GetTickCount();td_watch_stage="frame preparation";

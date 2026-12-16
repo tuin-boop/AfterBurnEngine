@@ -130,6 +130,9 @@ $engine=$engine.Replace('nptr2 = (long *)&slopalookup[65540+y2+(shoffs>>15)];','
 # columns. Saturate only that unrepresentable near-distance table entry.
 $engine = $engine.Replace('distrecip[i] = divscale20(xdimen,i);','distrecip[i] = (xdimen>2047L*i)?0x7fffffff:divscale20(xdimen,i);')
 $engine = $engine.Replace('globalang = (daang&2047);','globalang = (daang&2047); td_light_view();')
+$visibilityHook='globalvisibility = mulscale16(visibility,i);'
+if(-not $engine.Contains($visibilityHook)){throw 'Original world distance visibility hook not found'}
+$engine=$engine.Replace($visibilityHook,'globalvisibility = mulscale16(td_world_visibility(visibility,dacursectnum),i);')
 $engine = $engine.Replace('static long setviewcnt = 0;', '')
 $engine = "static long setviewcnt = 0;`r`n"+$engine
 $drawSignature="drawrooms(long daposx, long daposy, long daposz,`r`n"+"`t`t`t short daang, long dahoriz, short dacursectnum)"

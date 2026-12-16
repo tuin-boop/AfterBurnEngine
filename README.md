@@ -23,6 +23,8 @@ The game project and executable are still named **TuinDuke Enhanced**.
   lights break. Native wall and closed-portal visibility still blocks the spill.
 - Gentle room spill lifts editor-painted shadows near visible openings, with
   distance falloff and sky-coloured light entering outdoor doorways and windows.
+- Enhanced room lighting uses world-space falloff without the legacy moving
+  distance-shade bands. Underwater and lighting-off views retain native shading.
 - Level-load lighting bakes, cached geometry queries, optional GPU world drawing,
   GPU bloom and presentation, with original CPU rendering and fallback paths.
 - **F** toggles a warm flashlight with a bright center, soft spill and distance

@@ -88,3 +88,31 @@ The verification-only `TUINDUKE_TRACE_LIGHT_PIXEL` accepts a floor pixel such as
 `180,590` and writes `light-probe.csv` after capture. Rows distinguish exact and
 interpolated illumination, individual emitter contributions and selected portal
 contributions. It does not change sources or map geometry.
+
+## Moving distance-shade bands
+
+Dark lobby corners and the bathroom exposed another, separate effect: Build's
+native distance visibility selects darker palette rows using projected camera
+depth. Those row boundaries move when walking or turning, so they can resemble
+shadows following the player. Bright illumination conceals the steps.
+
+With enhanced lighting enabled, ordinary room views now omit that additional
+camera-depth darkening. Light attenuation and geometry occlusion still use the
+existing world-space lighting calculations. Native surface shades and textures,
+lamp strengths, bloom, lighting samples and shadow precision are unchanged.
+Some distant surfaces consequently appear brighter than with native fog applied
+on top of their enhanced lighting. This is an intentional rendering change.
+
+Underwater camera sectors retain native visibility. Disabling enhanced lighting
+also retains it exactly. Ordinary sectors with nonzero native visibility are
+included in the fix; that value is a distance-density control used throughout
+normal rooms, rather than a reliable marker for a special fog volume. Parallax
+sky visibility is unchanged. No player visibility or map shade values are edited.
+
+`tools/verify-distance-shading.ps1` compares moving CPU/GPU indexed and presented
+images and per-frame hashes using local TEST15 in slot 1. It also compares the
+lighting-disabled view with a verification-only legacy override. Native audits
+check every loaded sector, including 192 nonzero-density sectors in E1L1 and 18
+underwater sectors in E1L3. All checks passed. TEST15's corrected corner capture
+also removes the broad carpet bands seen in the original view. These checks do
+not constitute a manual visual inspection of every map.
