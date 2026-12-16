@@ -686,6 +686,7 @@ void td_present(void)
     if(td_verifying&&td_verification_ready&&getenv("TUINDUKE_VIDEO_AUDIT")){
         static int checked;if(!checked){checked=1;td_verify_video_options();}
     }
+    if(td_verifying&&td_verification_ready&&getenv("TUINDUKE_TEST_OPTIONS_PAGE"))td_options_preview(atoi(getenv("TUINDUKE_TEST_OPTIONS_PAGE")));
     if(td_window){td_capture(!(ps[0].gm&MODE_MENU));if(ps[0].gm&MODE_MENU)td_mouse_x=td_mouse_y=0;}
     for(i=0;i<256;i++) {
         td_bitmap->bmiColors[i].rgbBlue=(unsigned char)td_palette[i*4]*4;

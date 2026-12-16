@@ -19,6 +19,7 @@ extern int td_flashlight_enabled;
 extern int td_wind_enabled;
 extern int td_impact_effects;
 extern int td_night_lighting,td_night_darkness;
+void td_options_preview(int page);
 void td_impact_level(void);
 void td_impact_tick(void);
 void td_impact_render(void);

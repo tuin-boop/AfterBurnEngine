@@ -45,6 +45,7 @@ The game project and executable are still named **TuinDuke Enhanced**.
   gameplay timing, collision and animation artwork.
 - Original Duke, Doom Retro and Tuin Enhanced cosmetic blood styles.
 - Compact or classic HUD, fitted inventory icons and top-right keycards.
+- Compact F10 menus with grouped settings, aligned values and gold submenu links.
   Optional locally imported Megaton artwork supplies widescreen weapon sprites.
 - Widescreen/windowed/fullscreen modes through 3840x2160, mouse-look controls,
   frame-limit/VSync options, monster toggle and optional HQ4x/xBRZ filtering.

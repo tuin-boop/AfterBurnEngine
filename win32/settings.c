@@ -54,6 +54,39 @@ void td_saved_door_tick(int frame){
     doanimations();
 }
 static int key(int scan) {if(!KB_KeyPressed(scan))return 0;KB_ClearKeyDown(scan);return 1;}
+/* Compact native artwork, measured before alignment; keep gameplay text intact. */
+static int td_menu_width(const char *text)
+{
+    int width=0,tile;while(*text){tile=*text-'!'+STARTALPHANUM;
+        width+=*text==' '?5:(*text>='0'&&*text<='9'?8:(tile>=STARTALPHANUM&&tile<=ENDALPHANUM?tilesizx[tile]:0));text++;
+    }return (width*3+3)/4;
+}
+static void td_menu_color(int x,int y,const char *text,int shade,int align,int pal)
+{
+    int tile,width=td_menu_width(text);long px;
+    if(align==1)x-=width;else if(align==2)x-=width/2;px=x<<16;
+    while(*text){tile=*text-'!'+STARTALPHANUM;
+        if(*text==' ')px+=5L*49152;
+        else if(tile>=STARTALPHANUM&&tile<=ENDALPHANUM){rotatesprite(px,y<<16,49152L,0,tile,(char)shade,(char)pal,26,0,0,xdim-1,ydim-1);px+=(*text>='0'&&*text<='9'?8:tilesizx[tile])*49152L;}
+        text++;
+    }
+}
+static void td_menu_text(int x,int y,const char *text,int shade,int align){td_menu_color(x,y,text,shade,align,0);}
+static void td_menu_link_row(int x,int y,int edge,char *label,int active)
+{
+    td_menu_color(x,y,label,active?0:4,0,23);td_menu_color(edge,y,">",active?0:4,1,23);
+    if(active)td_menu_color(x-9,y,">",0,0,23);
+}
+static void td_menu_row(int x,int y,int edge,char *label,char *value,int active)
+{
+    td_menu_text(x,y,label,active?0:10,0);if(active)td_menu_text(x-9,y,">",0,0);
+    if(value[0])td_menu_text(edge,y,value,active?0:10,1);
+}
+static int td_menu_next(int current,int direction)
+{
+    static int order[16]={0,1,10,9,11,12,13,2,3,4,5,6,7,8,14,15};int i;
+    for(i=0;i<16;i++)if(order[i]==current)return order[(i+direction+16)%16];return 0;
+}
 static void save_number(char *section,char *name,long value) {
     char text[32];sprintf(text,"%ld",value);WritePrivateProfileString(section,name,text,".\\TuinDukeEnhanced.ini");
 }
@@ -194,8 +227,8 @@ void td_options_draw(void) {
     if(confirm) {
         if(enter){td_keep_display();td_settings_save();}
     } else {
-        if(key(sc_UpArrow)||key(sc_kpad_8))selected=(selected+15)%16;
-        if(key(sc_DownArrow)||key(sc_kpad_2))selected=(selected+1)%16;
+        if(key(sc_UpArrow)||key(sc_kpad_8))selected=td_menu_next(selected,-1);
+        if(key(sc_DownArrow)||key(sc_kpad_2))selected=td_menu_next(selected,1);
         if(key(sc_LeftArrow)||key(sc_kpad_4))change=-1;
         if(key(sc_RightArrow)||key(sc_kpad_6))change=1;
         if(enter)change=1;
@@ -220,11 +253,13 @@ void td_options_draw(void) {
     }
     clearallviews(0);
     rotatesprite(160<<16,100<<16,65536L,0,MENUSCREEN,20,0,2+8+64,0,0,xdim-1,ydim-1);
-    menutext(160,14,0,0,"DISPLAY AND LIGHTING");
-    gametext(160,164,"AFTERBURN ENGINE",10,2+8+16);
+    gametext(160,12,"DISPLAY AND LIGHTING",0,26);
+    td_menu_text(16,30,"DISPLAY",4,0);td_menu_text(16,93,"GAME AND CONTROLS",4,0);td_menu_text(170,30,"LIGHTING",4,0);
     for(i=0;i<16;i++) {
-        gametext(27,35+i*8,names[i],i==selected?0:10,2+8+16);
-        if(i==selected)gametext(15,35+i*8,">",0,2+8+16);
+        int x=170,y=42,edge=306;
+        switch(i){case 0:x=16;y=42;break;case 1:x=16;y=53;break;case 10:x=16;y=64;break;
+        case 9:x=16;y=105;break;case 11:x=16;y=116;break;case 12:x=16;y=127;break;case 13:x=16;y=138;break;case 15:x=16;y=181;break;
+        case 14:y=119;break;default:y=42+(i-2)*11;break;}if(x==16)edge=155;
         text[0]=0;
         switch(i) {
         case 0:sprintf(text,"%ld X %ld",resolutions[resolution_choice][0],resolutions[resolution_choice][1]);break;
@@ -239,10 +274,11 @@ void td_options_draw(void) {
         case 9:strcpy(text,td_monsters_enabled?"ON":"OFF");break;
         case 14:strcpy(text,td_gpu_lighting_mode==2?"AUTO":(td_gpu_lighting_mode?"GPU":"CPU"));break;
         }
-        if(text[0])gametext(194,35+i*8,text,i==selected?0:10,2+8+16);
+        if(i==11||i==12||i==13)td_menu_link_row(x,y,edge,names[i],i==selected);else td_menu_row(x,y,edge,names[i],text,i==selected);
     }
-    if(confirm) {sprintf(text,"KEEP DISPLAY? ENTER: YES  ESC: REVERT (%d)",confirm);gametext(160,172,text,0,2+8+16);}
-    else {sprintf(text,"ACTIVE %ld X %ld%s",ScreenWidth,ScreenHeight,(ScreenWidth!=resolutions[resolution_choice][0]||ScreenHeight!=resolutions[resolution_choice][1]||td_fullscreen!=fullscreen_choice)?" - APPLY DISPLAY TO CHANGE":" - ARROWS CHANGE OPTIONS");gametext(160,174,text,0,2+8+16);gametext(160,185,"ALT+ENTER FULLSCREEN  F9 LIGHTS  F10 SETTINGS",16,2+8+16);}
+    td_menu_text(160,190,"ARROWS CHANGE - ESC RETURNS",10,2);
+    if(confirm) {sprintf(text,"KEEP DISPLAY? ENTER: YES  ESC: REVERT (%d)",confirm);td_menu_text(160,169,text,0,2);}
+    else {sprintf(text,"ACTIVE %ld X %ld%s",ScreenWidth,ScreenHeight,(ScreenWidth!=resolutions[resolution_choice][0]||ScreenHeight!=resolutions[resolution_choice][1]||td_fullscreen!=fullscreen_choice)?" - APPLY TO CHANGE":"");td_menu_text(160,169,text,10,2);}
 }
 void td_video_options_draw(void)
 {
@@ -272,9 +308,11 @@ void td_video_options_draw(void)
         case 15:cmenu(200);return;
     }td_settings_save();}
     clearallviews(0);rotatesprite(160<<16,100<<16,65536,0,MENUSCREEN,20,0,74,0,0,xdim-1,ydim-1);
-    menutext(160,20,0,0,"VIDEO HUD AND EFFECTS");
+    gametext(160,12,"VIDEO AND EFFECTS",0,26);
+    td_menu_text(16,30,"DISPLAY",4,0);td_menu_text(16,129,"MODELS AND BLOOD",4,0);
+    td_menu_text(170,30,"MOVEMENT AND EFFECTS",4,0);td_menu_text(170,88,"NIGHT LIGHTING",4,0);
     for(i=0;i<16;i++){
-        gametext(24,33+i*8,names[i],i==video_selected?0:10,26);text[0]=0;
+        int x=i<10||i==15?16:170,edge=x==16?155:306,y=i<7?42+i*11:(i<10?141+(i-7)*11:(i<13?42+(i-10)*11:(i==13?100:(i==14?115:181))));text[0]=0;
         if(i==0)strcpy(text,td_vsync?"ON":"OFF");
         if(i==1){if(td_fps_limit)sprintf(text,"%d FPS",td_fps_limit);else strcpy(text,"UNLIMITED");}
         if(i==2)strcpy(text,td_show_fps==2?"TIMINGS":td_show_fps?"FPS":"OFF");
@@ -283,17 +321,17 @@ void td_video_options_draw(void)
         if(i==5)strcpy(text,td_xbrz&&!td_gpu_active()?"GPU NEEDED":filters[td_xbrz]);
         if(i==6)strcpy(text,td_gpu_world_mode==2?"AUTO":(td_gpu_world_mode?"GPU":"CPU"));
         if(i==7)strcpy(text,td_voxels_available()?(td_voxels_enabled?"ON":"OFF"):"NO PACK");
-        if(i==8)strcpy(text,td_blood_style==2?"TUIN ENHANCED":td_blood_style?"DOOM RETRO":"DUKE");
+        if(i==8)strcpy(text,td_blood_style==2?"ENHANCED":td_blood_style?"DOOM RETRO":"DUKE");
         if(i==9)strcpy(text,td_blood_corpse_gibs?"ON":"OFF");
         if(i==10)strcpy(text,td_fluid_monsters?"ON":"OFF");
         if(i==11)strcpy(text,td_wind_enabled?"ON":"OFF");
         if(i==12)strcpy(text,td_impact_effects?"ON":"OFF");
         if(i==13)strcpy(text,td_night_lighting?"ON":"OFF");
-        if(i==14){short position=(short)(td_night_darkness*63/100);bar(210,33+i*8,&position,0,0,i==video_selected?0:10,0);sprintf(text,"%d%%",td_night_darkness);gametext(282,33+i*8,text,i==video_selected?0:10,26);text[0]=0;}
-        if(text[0])gametext(215,33+i*8,text,i==video_selected?0:10,26);
+        if(i==14){short position=(short)(td_night_darkness*63/100);bar(176,143,&position,0,0,i==video_selected?0:10,0);sprintf(text,"%d%%",td_night_darkness);}
+        if(i==15)td_menu_link_row(x,y,edge,names[i],i==video_selected);else td_menu_row(x,y,edge,i==9?"CORPSE GIBS":(i==10?"FLUID WALK":names[i]),text,i==video_selected);
     }
-    gametext(160,173,"CTRL-F8: FRAME TIMINGS  CONSOLE: PERF DUMP",0,26);
-    gametext(160,185,"ART: SOURCE TEXTURES  SCREEN: FINAL IMAGE",10,26);
+    td_menu_text(170,159,"NIGHT: EPISODES 1 AND 3",10,0);
+    td_menu_text(160,190,"ARROWS CHANGE - ESC RETURNS",10,2);
 }
 void td_verify_video_options(void)
 {
@@ -350,19 +388,24 @@ void td_mouse_options_draw(void)
         case 4:cmenu(200);return;
     }td_settings_save();}
     clearallviews(0);rotatesprite(160<<16,100<<16,65536L,0,MENUSCREEN,20,0,2+8+64,0,0,xdim-1,ydim-1);
-    menutext(160,20,0,0,"MOUSE OPTIONS");
+    gametext(160,12,"MOUSE OPTIONS",0,26);
     for(i=0;i<5;i++){
-        gametext(25,58+i*18,names[i],i==mouse_selected?0:10,26);
-        if(i==mouse_selected)gametext(14,58+i*18,">",0,26);
         text[0]=0;
         if(i==0)strcpy(text,td_mouse_look?"ON":"OFF");
         if(i==1)sprintf(text,"%d%%",td_mouse_sensitivity*100/8);
         if(i==2)sprintf(text,"%d%%",td_mouse_vertical*100/8);
         if(i==3)strcpy(text,td_mouse_invert?"ON":"OFF");
-        if(text[0])gametext(230,58+i*18,text,i==mouse_selected?0:10,26);
+        if(i==4)td_menu_link_row(35,51+i*22,285,names[i],i==mouse_selected);else td_menu_row(35,51+i*22,285,names[i],text,i==mouse_selected);
     }
-    gametext(160,167,"LOOK OFF: MOUSE TURNS WITHOUT VERTICAL AIM",0,26);
-    gametext(160,183,"ARROWS CHANGE - ESC RETURNS",10,26);
+    td_menu_text(160,167,"LOOK OFF: TURN WITHOUT VERTICAL AIM",10,2);
+    td_menu_text(160,190,"ARROWS CHANGE - ESC RETURNS",10,2);
+}
+void td_options_preview(int page)
+{
+    if(!td_verifying)return;KB_ClearKeysDown();ps[0].gm|=MODE_MENU;
+    if(page==1){video_selected=14;cmenu(20202);td_video_options_draw();}
+    else if(page==2){mouse_selected=1;cmenu(20201);td_mouse_options_draw();}
+    else {selected=6;cmenu(200);td_options_draw();}
 }
 void td_loading_light_progress(int done,int total) {
     static int previous=-1;int percent=total>0?min(100,max(0,done*100/total)):100;char text[48];
