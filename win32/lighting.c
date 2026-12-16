@@ -72,7 +72,8 @@ static TDBurst bursts[32];
 static long sector_bounds[MAXSECTORS][4];
 static unsigned short sector_sources[MAXSECTORS][TD_SOURCES],sector_source_count[MAXSECTORS];
 static unsigned char sector_has_fixture[MAXSECTORS];
-static unsigned short sector_spill_shade[MAXSECTORS],sector_previous_spill_shade[MAXSECTORS];
+static unsigned long sector_spill_shade[MAXSECTORS],sector_previous_spill_shade[MAXSECTORS],sector_portal_stamp[MAXSECTORS];
+static unsigned short sector_portal_first[MAXSECTORS],sector_portal_count[MAXSECTORS],sector_portal_walls[MAXWALLS];
 static unsigned char sector_plane_flags[MAXSECTORS];
 static unsigned long sector_generation[MAXSECTORS],light_generation;
 #define TD_WALL_CACHE 131072
@@ -125,7 +126,7 @@ static double sampled_rgb[3];
 typedef struct {double position[4],normal[4];} TDGPURequest;
 static TDGPURequest gpu_requests[TD_GPU_REQUESTS];
 static double gpu_results[TD_GPU_REQUESTS][4],gpu_sources[TD_SOURCES][16];
-static long gpu_sectors[MAXSECTORS][16],gpu_walls[MAXWALLS][8],gpu_candidates[MAXSECTORS*(TD_SOURCES+2)+TD_SOURCES*8*35+1];
+static long gpu_sectors[MAXSECTORS][16],gpu_walls[MAXWALLS][8],gpu_candidates[MAXSECTORS*(TD_SOURCES+2)+TD_SOURCES*8*35+MAXSECTORS+MAXWALLS+1];
 static unsigned long gpu_geometry;
 static int gpu_light_stage,gpu_request_count,gpu_disabled,gpu_audit;
 static unsigned long gpu_batches,gpu_queries,gpu_uses,gpu_fallbacks,gpu_verified;
@@ -498,12 +499,34 @@ static int td_cached_blocker(long x1,long y1,long z1,short sect1,long x2,long y2
     return td_ray_blocked(x1,y1,z1,x2-x1,y2-y1,z2-z1,cached->blocking_sector,cached->path[cached->count-1],t);
 }
 #endif
+/* Build excludes a ray intersection exactly at its endpoint. A light-grid
+   node on an OPEN portal belongs to both sectors, not to an opaque boundary.
+   Keep the exact integer edge and sloped-height tests; never alias solid walls. */
+static int td_endpoint_portal(long x,long y,long z,int sect,int wi)
+{
+    walltype *a=&wall[wi],*b=&wall[a->point2];long cz,fz;int next=a->nextsector;
+    if(next<0||(a->cstat&32))return -1;
+    if(x<min(a->x,b->x)||x>max(a->x,b->x)||y<min(a->y,b->y)||y>max(a->y,b->y))return -1;
+    if((__int64)(x-a->x)*(b->y-a->y)!=(__int64)(y-a->y)*(b->x-a->x))return -1;
+    getzsofslope((short)sect,x,y,&cz,&fz);if(z<=cz||z>=fz)return -1;
+    getzsofslope((short)next,x,y,&cz,&fz);if(z<=cz||z>=fz)return -1;
+    return next;
+}
+static int td_reference_visible(long x,long y,long z,short sect,long tx,long ty,long tz,short target)
+{
+    int wi,next;if(cansee(x,y,z,sect,tx,ty,tz,target))return 1;
+    if(target<0||target>=numsectors)return 0;
+    for(wi=sector[target].wallptr;wi<sector[target].wallptr+sector[target].wallnum;wi++){
+        next=td_endpoint_portal(tx,ty,tz,target,wi);
+        if(next>=0&&cansee(x,y,z,sect,tx,ty,tz,(short)next))return 1;
+    }return 0;
+}
 static int td_trace_visible(long x1,long y1,long z1,short sect1,long x2,long y2,long z2,short sect2)
 {
 #ifdef TD_LIGHTING_MODERN
     short queue[MAXSECTORS],parent[MAXSECTORS],parent_sector[MAXSECTORS];unsigned char seen[(MAXSECTORS+7)/8];
     long x21=x2-x1,y21=y2-y1,z21=z2-z1,dacnt,danum=1;
-    if(x1==x2&&y1==y2)return sect1==sect2;
+    if(x1==x2&&y1==y2)return td_reference_visible(x1,y1,z1,sect1,x2,y2,z2,sect2);
     if(sect1<0||sect1>=numsectors||sect2<0||sect2>=numsectors)return 0;
     TDBlocker *cached=td_blocker_entry(x1,y1,z1,sect1);
     memset(seen,0,sizeof(seen));queue[0]=sect1;seen[sect1>>3]|=1<<(sect1&7);
@@ -528,25 +551,28 @@ static int td_trace_visible(long x1,long y1,long z1,short sect1,long x2,long y2,
             if(!(seen[next>>3]&(1<<(next&7)))){seen[next>>3]|=1<<(next&7);parent[next]=(short)index;parent_sector[next]=current;queue[danum++]=next;}
         }
     }
-    return (seen[sect2>>3]&(1<<(sect2&7)))!=0;
+    if(seen[sect2>>3]&(1<<(sect2&7)))return 1;
+    for(long wi=sector[sect2].wallptr;wi<sector[sect2].wallptr+sector[sect2].wallnum;wi++){
+        int next=td_endpoint_portal(x2,y2,z2,sect2,wi);if(next>=0&&(seen[next>>3]&(1<<(next&7))))return 1;
+    }return 0;
 #else
-    return cansee(x1,y1,z1,sect1,x2,y2,z2,sect2);
+    return td_reference_visible(x1,y1,z1,sect1,x2,y2,z2,sect2);
 #endif
 }
 static int td_light_visible(long x,long y,long z,short sect,long tx,long ty,long tz,short target)
 {
     unsigned long hash;TDVisibility *c,*bucket,*slot=NULL;int value,i;
-    if(disable_visibility_cache)return cansee(x,y,z,sect,tx,ty,tz,target);
+    if(disable_visibility_cache)return td_reference_visible(x,y,z,sect,tx,ty,tz,target);
 #ifdef TD_LIGHTING_MODERN
     /* A checked blocker witness avoids touching the much larger exact-ray
        hash table for neighboring rays that remain in the same shadow. */
     if(td_cached_blocker(x,y,z,sect,tx,ty,tz)){
-        if(verify_visibility&&cansee(x,y,z,sect,tx,ty,tz,target)){fputs("Cached shadow witness mismatch\n",stderr);exit(3);}return 0;
+        if(verify_visibility&&td_reference_visible(x,y,z,sect,tx,ty,tz,target)){fputs("Cached shadow witness mismatch\n",stderr);exit(3);}return 0;
     }
 #endif
     if(skip_ray_cache){
         value=td_trace_visible(x,y,z,sect,tx,ty,tz,target);
-        if(verify_visibility&&value!=cansee(x,y,z,sect,tx,ty,tz,target)){fputs("Direct shadow traversal mismatch\n",stderr);exit(3);}return value;
+        if(verify_visibility&&value!=td_reference_visible(x,y,z,sect,tx,ty,tz,target)){fputs("Direct shadow traversal mismatch\n",stderr);exit(3);}return value;
     }
     hash=(unsigned long)x*73856093UL^(unsigned long)y*19349663UL^(unsigned long)z*83492791UL;
     hash^=(unsigned long)tx*2654435761UL^(unsigned long)ty*2246822519UL^(unsigned long)tz*3266489917UL;
@@ -556,19 +582,19 @@ static int td_light_visible(long x,long y,long z,short sect,long tx,long ty,long
     if(c->tx==tx&&c->ty==ty&&c->tz==tz&&c->x==x&&c->y==y&&c->z==z&&c->sector==sect&&c->target==target&&td_geometry_unchanged(c->generation,min(x,tx),min(y,ty),max(x,tx),max(y,ty))){
         c->generation=geometry_generation;
         td_visibility_hits++;
-        if(verify_visibility&&c->visible!=cansee(x,y,z,sect,tx,ty,tz,target)){fputs("Visibility cache verification failed\n",stderr);exit(3);}
+        if(verify_visibility&&c->visible!=td_reference_visible(x,y,z,sect,tx,ty,tz,target)){fputs("Visibility cache verification failed\n",stderr);exit(3);}
         return c->visible;
     }}
     c=slot?slot:&bucket[(visibility_victim[hash]++)&3];
     td_visibility_misses++;value=td_trace_visible(x,y,z,sect,tx,ty,tz,target);
-    if(verify_visibility&&value!=cansee(x,y,z,sect,tx,ty,tz,target)){fputs("Modern visibility traversal mismatch\n",stderr);exit(3);}
+    if(verify_visibility&&value!=td_reference_visible(x,y,z,sect,tx,ty,tz,target)){fputs("Modern visibility traversal mismatch\n",stderr);exit(3);}
     c->generation=geometry_generation;c->x=x;c->y=y;c->z=z;c->tx=tx;c->ty=ty;c->tz=tz;c->sector=sect;c->target=target;c->visible=value;return value;
 }
 /* Authored circuit identity survives controller deletion and save/load. Only
    physical lamps follow room power; monitors, pickups and fires are independent. */
 static short lamp_circuits[MAXSECTORS][4],lamp_controller[MAXSECTORS];
 static int lamp_circuits_ready;
-static int lamp_visuals=1,sector_spill_enabled=1;
+static int lamp_visuals=1,sector_spill_enabled=1,portal_shade_enabled=1;
 static unsigned long lamp_pairs,lamp_source_overflow;
 typedef struct {long changed;double level,release;unsigned char ready,on;} TDLampTransition;
 static TDLampTransition lamp_transitions[MAXSECTORS];
@@ -611,7 +637,7 @@ static void td_lamp_controls(void)
 /* Native light effectors darken whole sectors. Recover that extra darkness
    only under visible light arriving from another sector, so the sector edge
    cannot act as an artificial shadow wall. Authored ambient remains intact. */
-static unsigned short td_spill_shade(int sect)
+static unsigned long td_spill_shade(int sect)
 {
     short *c=lamp_circuits[sect];int ceiling,floor;
     if(c[0]!=3&&c[0]!=4&&c[0]!=12)return 0;
@@ -619,15 +645,57 @@ static unsigned short td_spill_shade(int sect)
     ceiling=min(ceiling,c[1]);floor=min(floor,c[1]);
     ceiling=max(0,min(127,sector[sect].ceilingshade-ceiling));
     floor=max(0,min(127,sector[sect].floorshade-floor));
-    return (unsigned short)(ceiling|(floor<<8));
+    return (unsigned long)(ceiling|(floor<<8))|(portal_shade_enabled?65536UL:0);
 }
-static void td_spill_recover(double *rgb,double *incoming,int sect,double nz)
+static int td_spill_plane(unsigned long shade,double nz)
 {
-    unsigned short packed=sector_spill_shade[sect];double peak,lift,scale;int i;
-    if(test_old_bleed||!packed)return;
+    int ceiling=shade&255,floor=(shade>>8)&255;
+    return nz>0?ceiling:(nz<0?floor:max(ceiling,floor));
+}
+static void td_portal_shades(void)
+{
+    int sect,wi,next,pool=0;unsigned long stamp;walltype *a;
+    for(sect=0;sect<numsectors;sect++){
+        sector_portal_first[sect]=(unsigned short)pool;sector_portal_count[sect]=0;stamp=sector_spill_shade[sect];
+        if(portal_shade_enabled&&(stamp&65536))for(wi=sector[sect].wallptr;wi<sector[sect].wallptr+sector[sect].wallnum;wi++){
+            a=&wall[wi];next=a->nextsector;if(next<0||(a->cstat&32)||!(sector_spill_shade[next]&65536))continue;
+            stamp=(stamp^sector_spill_shade[next]^(unsigned long)wi)*16777619UL;
+            if((sector_spill_shade[sect]&65535)==(sector_spill_shade[next]&65535))continue;
+            sector_portal_walls[pool++]=(unsigned short)wi;sector_portal_count[sect]++;
+        }
+        sector_portal_stamp[sect]=stamp;
+    }
+}
+/* Feather only the controller-induced shade difference. At an open boundary
+   both sides reach the same midpoint; authored differences remain authored.
+   A native ray to the other side prevents smoothing through solid geometry. */
+static double td_portal_shade(double x,double y,double z,int sect,double nz)
+{
+    int i,next,own=td_spill_plane(sector_spill_shade[sect],nz),difference;walltype *a,*b;
+    double dx,dy,length,t,px,py,d2,best=512.0*512.0,result=0,weight;long tx,ty,cz,fz;
+    for(i=0;i<sector_portal_count[sect];i++){
+        a=&wall[sector_portal_walls[sector_portal_first[sect]+i]];b=&wall[a->point2];next=a->nextsector;
+        difference=own-td_spill_plane(sector_spill_shade[next],nz);if(!difference)continue;
+        dx=b->x-a->x;dy=b->y-a->y;length=dx*dx+dy*dy;if(length<1)continue;
+        t=max(0.0,min(1.0,((x-a->x)*dx+(y-a->y)*dy)/length));px=a->x+t*dx;py=a->y+t*dy;
+        d2=(x-px)*(x-px)+(y-py)*(y-py);if(d2>=best)continue;
+        tx=td_trunc(px);ty=td_trunc(py);if(fabs(dx)>=fabs(dy))ty+=dx>0?-2:2;else tx+=dy>0?2:-2;
+        if(!inside(tx,ty,(short)next))continue;
+        getzsofslope((short)next,tx,ty,&cz,&fz);if(z<=cz||z>=fz)continue;
+        if(!td_light_visible(td_trunc(x),td_trunc(y),td_trunc(z),(short)sect,tx,ty,td_trunc(z),(short)next))continue;
+        weight=1.0-sqrt(d2)/512.0;weight=0.5*weight*weight*(3.0-2.0*weight);
+        result=difference*weight;best=d2;
+    }
+    return result;
+}
+static void td_spill_recover(double *rgb,double *incoming,int sect,double nz,double x,double y,double z)
+{
+    unsigned long packed=sector_spill_shade[sect];double peak,lift,scale;int i;
+    if(test_old_bleed)return;
+    if(portal_shade_enabled){scale=td_portal_shade(x,y,z,sect,nz);for(i=0;i<3;i++)rgb[i]+=scale;return;}
+    if(!packed)return;
     peak=max(incoming[0],max(incoming[1],incoming[2]));if(peak<=0)return;
-    lift=nz>0?(packed&255):(nz<0?(packed>>8):max(packed&255,packed>>8));
-    scale=lift/max(4.0,peak);
+    lift=td_spill_plane(packed,nz);scale=lift/max(4.0,peak);
     for(i=0;i<3;i++)rgb[i]+=incoming[i]*scale;
 }
 static double td_lamp_power(int tile,int sect,long shade,int independent)
@@ -669,7 +737,7 @@ static void td_add_source(int tile,short sect,double x,double y,double z,double 
     e->nx=nx;e->ny=ny;e->nz=nz;e->directional=directional;e->tile=tile;
     e->color[0]=r->color[0];e->color[1]=r->color[1];e->color[2]=r->color[2];
 }
-void td_reset_transient_lights(void){memset(bursts,0,sizeof(bursts));lamp_circuits_ready=0;lamp_clock_ready=0;memset(lamp_circuits,0,sizeof(lamp_circuits));memset(lamp_transitions,0,sizeof(lamp_transitions));lamp_visuals=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_LAMP_VISUALS"));sector_spill_enabled=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_SECTOR_SPILL"));}
+void td_reset_transient_lights(void){memset(bursts,0,sizeof(bursts));lamp_circuits_ready=0;lamp_clock_ready=0;memset(lamp_circuits,0,sizeof(lamp_circuits));memset(lamp_transitions,0,sizeof(lamp_transitions));lamp_visuals=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_LAMP_VISUALS"));sector_spill_enabled=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_SECTOR_SPILL"));portal_shade_enabled=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_PORTAL_SHADE"));}
 int td_transient_count(void){int i,n=0;for(i=0;i<32;i++)if(bursts[i].active)n++;return n;}
 void td_explosion_spawn(int index)
 {
@@ -718,7 +786,7 @@ int td_sector_lights(int sect)
         if(!sector_geometry_stamp[sect]||!td_geometry_unchanged(sector_geometry_checked[sect],x1,y1,x2,y2))sector_geometry_stamp[sect]=geometry_generation;
         sector_geometry_checked[sect]=geometry_generation;
     }
-    {int changed=sector_previous_count[sect]!=n||sector_previous_intensity[sect]!=td_light_intensity||sector_previous_spill_shade[sect]!=sector_spill_shade[sect];sector_previous_spill_shade[sect]=sector_spill_shade[sect];
+    {int changed=sector_previous_count[sect]!=n||sector_previous_intensity[sect]!=td_light_intensity||sector_previous_spill_shade[sect]!=sector_portal_stamp[sect];sector_previous_spill_shade[sect]=sector_portal_stamp[sect];
         for(i=0;i<n;i++){unsigned long id=sources[sector_sources[sect][i]].radiance;if(sector_previous_ids[sect][i]!=id)changed=1;sector_previous_ids[sect][i]=id;}
         sector_previous_count[sect]=n;sector_previous_intensity[sect]=td_light_intensity;
         if(changed&&!++sector_radiance[sect]){memset(irradiance_nodes,0,sizeof(irradiance_nodes));memset(floor_quads,0,sizeof(floor_quads));sector_radiance[sect]=1;}
@@ -736,7 +804,7 @@ int td_sector_lights(int sect)
 }
 static int td_static_surface_lights(int sect,int ceiling)
 {
-    if(!td_sector_lights(sect))return 0;return (sector_plane_flags[sect]&(ceiling?1:2))!=0;
+    if(sect<0||sect>=numsectors)return 0;td_sector_lights(sect);if(!td_lights_active())return 0;return sector_portal_count[sect]||(sector_plane_flags[sect]&(ceiling?1:2))!=0;
 }
 int td_surface_lights(int sect,int ceiling)
 {
@@ -746,6 +814,7 @@ int td_surface_lights(int sect,int ceiling)
 static int td_static_wall_lights_raw(int wi,int sect)
 {
     int i,n=td_sector_lights(sect);walltype *a,*b;TDSource *e;double wx,wy,dx,dy,side,t,d2,length2,sign;
+    if(td_lights_active()&&sect>=0&&sect<numsectors&&sector_portal_count[sect])return 1;
     if(!n||wi<0||wi>=numwalls)return 0;a=&wall[wi];b=&wall[a->point2];wx=b->x-a->x;wy=b->y-a->y;length2=wx*wx+wy*wy;if(length2<1)return 0;
     sign=((globalposx-a->x)*(-wy)+(globalposy-a->y)*wx)<0?-1:1;
     for(i=0;i<n;i++){
@@ -818,7 +887,7 @@ void td_frame_lights(void)
     td_monsters_tick();
     td_lighting_clock=totalclock;
     td_update_visibility_geometry();
-    if(!loaded)td_load_lights();td_lamp_controls();for(si=0;si<numsectors;si++)sector_spill_shade[si]=sector_spill_enabled?td_spill_shade(si):0;source_count=0;lamp_pairs=lamp_source_overflow=0;td_render_wall=-1;td_render_sector=-1;
+    if(!loaded)td_load_lights();td_lamp_controls();for(si=0;si<numsectors;si++)sector_spill_shade[si]=sector_spill_enabled?td_spill_shade(si):0;td_portal_shades();source_count=0;lamp_pairs=lamp_source_overflow=0;td_render_wall=-1;td_render_sector=-1;
     if(++light_generation==0){memset(sector_generation,0,sizeof(sector_generation));light_generation=1;}
     for(si=0;si<numsectors;si++) {
         s=&sector[si];lx=ly=1e30;hx=hy=-1e30;
@@ -954,9 +1023,9 @@ static void td_direct_rgb(double x,double y,double z,short sect,double nx,double
         if(t<=0)continue;
         t*=e->strength*facing*td_light_intensity/100.0;
         rgb[0]+=t*e->color[0];rgb[1]+=t*e->color[1];rgb[2]+=t*e->color[2];
-        if(sector_spill_shade[sect]&&e->lamp&&e->sector!=sect){incoming[0]+=t*e->color[0];incoming[1]+=t*e->color[1];incoming[2]+=t*e->color[2];}
+        if(!portal_shade_enabled&&sector_spill_shade[sect]&&e->lamp&&e->sector!=sect){incoming[0]+=t*e->color[0];incoming[1]+=t*e->color[1];incoming[2]+=t*e->color[2];}
     }
-    td_spill_recover(rgb,incoming,sect,nz);
+    td_spill_recover(rgb,incoming,sect,nz,x,y,z);
     skip_ray_cache=0;
 }
 static int td_gpu_request(double x,double y,double z,short sect,double nx,double ny,double nz)
@@ -1052,12 +1121,12 @@ static int td_sample_light(double x,double y,double z,short sect,double nx,doubl
        retain global invalidation for those points. */
     sampled_bounded=sect>=0&&sect<numsectors&&x>=sector_bounds[sect][0]&&x<=sector_bounds[sect][2]&&y>=sector_bounds[sect][1]&&y<=sector_bounds[sect][3];
     gpu_sample_request=-1;
-    sampled_rgb[0]=sampled_rgb[1]=sampled_rgb[2]=0;if(test_ambient_only)return 0;
+    sampled_rgb[0]=sampled_rgb[1]=sampled_rgb[2]=0;if(test_ambient_only||sect<0||sect>=numsectors)return 0;
     if(td_flashlight_active()){
         if(nz&&!td_static_surface_lights(sect,nz>0))goto done;
         if(!nz&&(nx||ny)&&!td_static_wall_lights(td_render_wall,sect))goto done;
     }
-    if(!td_sector_lights(sect))goto done;
+    if(!td_sector_lights(sect)&&!sector_portal_count[sect])goto done;
     if(exact_field){td_direct_rgb(x,y,z,sect,nx,ny,nz,sampled_rgb,0);goto done;}
     gx=gy=gz=0;fx=fy=fz=0;
     if(nz||!((nx||ny)&&td_render_wall>=0&&td_render_wall<numwalls)){
@@ -1166,7 +1235,7 @@ interpolated:
     }else td_direct_cached(x,y,z,sect,nx,ny,nz,sampled_rgb);
 done:
     td_flashlight_sample(x,y,z,sect,nx,ny,nz);
-    return min(31,td_trunc(max(sampled_rgb[0],max(sampled_rgb[1],sampled_rgb[2]))+0.5));
+    return min(31,td_floor_grid(max(sampled_rgb[0],max(sampled_rgb[1],sampled_rgb[2]))+0.5));
 }
 int td_light_steps(double x,double y,double z,short sect){return td_sample_light(x,y,z,sect,0,0,0);}
 /* A palette row blends unlit and lit material colors channel by channel.
@@ -1182,10 +1251,10 @@ long td_color_lookup(long pal,long ambient,long lit)
     if(!td_lights_active()||peak<(test_old_bleed?0.5:0.05))return (long)(lookup+(lit<<8));
     if(!td_color_lighting||(!td_reference_lighting&&sampled_rgb[0]>=peak*0.93&&sampled_rgb[1]>=peak*0.93&&sampled_rgb[2]>=peak*0.93))qr=qg=qb=7;
     else {
-        qr=!legacy_light_math&&sampled_rgb[0]==peak?7:td_trunc(sampled_rgb[0]*7.0/peak+0.5);
-        qg=!legacy_light_math&&sampled_rgb[1]==peak?7:td_trunc(sampled_rgb[1]*7.0/peak+0.5);
-        qb=!legacy_light_math&&sampled_rgb[2]==peak?7:td_trunc(sampled_rgb[2]*7.0/peak+0.5);
-        if(verify_light_math&&(qr!=td_trunc(sampled_rgb[0]*7.0/peak+0.5)||qg!=td_trunc(sampled_rgb[1]*7.0/peak+0.5)||qb!=td_trunc(sampled_rgb[2]*7.0/peak+0.5))){fputs("Exact light color math mismatch\n",stderr);exit(3);}
+        qr=!legacy_light_math&&sampled_rgb[0]==peak?7:max(0,td_trunc(sampled_rgb[0]*7.0/peak+0.5));
+        qg=!legacy_light_math&&sampled_rgb[1]==peak?7:max(0,td_trunc(sampled_rgb[1]*7.0/peak+0.5));
+        qb=!legacy_light_math&&sampled_rgb[2]==peak?7:max(0,td_trunc(sampled_rgb[2]*7.0/peak+0.5));
+        if(verify_light_math&&(qr!=max(0,td_trunc(sampled_rgb[0]*7.0/peak+0.5))||qg!=max(0,td_trunc(sampled_rgb[1]*7.0/peak+0.5))||qb!=max(0,td_trunc(sampled_rgb[2]*7.0/peak+0.5)))){fputs("Exact light color math mismatch\n",stderr);exit(3);}
     }
     excess=max(0,min(31,td_trunc(peak+0.5)-ambient));
     /* Preserve the original material-color wash and quantization. */
@@ -1493,7 +1562,7 @@ static int td_flat_light_prepared(long sx,long sy,unsigned long view,int prepare
     if(gpu_light_stage==1){gpu_sample_a=flat_gpu_requests[a-flat_samples];gpu_sample_b=flat_gpu_requests[b-flat_samples];gpu_sample_mix=f;
         if(gpu_sample_a>=0||gpu_sample_b>=0){memcpy(gpu_sample_rgb_a,a->rgb,sizeof(a->rgb));memcpy(gpu_sample_rgb_b,b->rgb,sizeof(b->rgb));}}
     for(i=0;i<3;i++)sampled_rgb[i]=a->rgb[i]+(b->rgb[i]-a->rgb[i])*f;
-    return min(31,td_trunc(max(sampled_rgb[0],max(sampled_rgb[1],sampled_rgb[2]))+0.5));
+    return min(31,td_floor_grid(max(sampled_rgb[0],max(sampled_rgb[1],sampled_rgb[2]))+0.5));
 }
 int td_flat_light(long sx,long sy){return td_flat_light_prepared(sx,sy,0,0);}
 long td_sprite_shade(long shade,long x,long y,long z,short sect,int tile) {
@@ -1616,6 +1685,7 @@ static int td_gpu_scene(int witnesses)
         sect=(int)gpu_requests[i].normal[3];if(gpu_candidates[sect]>=0)continue;
         gpu_candidates[sect]=count;n=td_sector_lights(sect);gpu_sectors[sect][13]=sector_geometry_stamp[sect];gpu_sectors[sect][14]=sector_radiance[sect];gpu_candidates[count++]=n;
         for(j=0;j<n;j++)gpu_candidates[count++]=sector_sources[sect][j];
+        gpu_candidates[count++]=sector_portal_count[sect];for(j=0;j<sector_portal_count[sect];j++)gpu_candidates[count++]=sector_portal_walls[sector_portal_first[sect]+j];
     }
     /* A few representative exact rays supply reusable occlusion witnesses.
        The GPU rechecks every portal and blocking height for each actual ray. */
@@ -1666,7 +1736,7 @@ static void td_defer_flush(void)
         if(r->expression>=0){
             TDDeferredExpression *e=&defer_expressions[r->expression];double *a=e->a>=0?gpu_results[e->a]:e->rgb_a,*b=e->b>=0?gpu_results[e->b]:e->rgb_b;long light,shade;
             for(j=0;j<3;j++)sampled_rgb[j]=a[j]+(b[j]-a[j])*e->mix;
-            light=min(31,td_trunc(max(sampled_rgb[0],max(sampled_rgb[1],sampled_rgb[2]))+0.5));shade=min(max(e->shade-light,0),numpalookups-1);
+            light=min(31,td_floor_grid(max(sampled_rgb[0],max(sampled_rgb[1],sampled_rgb[2]))+0.5));shade=min(max(e->shade-light,0),numpalookups-1);
             row=(unsigned char *)td_color_lookup(e->pal,e->ambient,shade);gpu_uses++;
         }
         for(j=0;j<r->count;j++,destination+=r->stride)*destination=row?row[pixels[j]]:(unsigned char)pixels[j];
@@ -1846,12 +1916,14 @@ static double td_lamp_sector_strength(int sect,int sprite_index)
 }
 static double td_lamp_test_spill(int sect)
 {
-    TDSource *saved=(TDSource *)malloc(sizeof(sources));int old_count=source_count,i,n=0;double peak=0;long ceiling,floor;
+    TDSource *saved=(TDSource *)malloc(sizeof(sources));int old_count=source_count,old_portal=portal_shade_enabled,i,n=0;double peak=0;long ceiling,floor;
     if(!saved)return -1;memcpy(saved,sources,sizeof(sources));
+    /* Measure isolated lamp radiance, separately from native ambient feathering. */
+    portal_shade_enabled=0;td_portal_shades();
     for(i=0;i<old_count;i++){TDFixture *f=td_fixture_family(saved[i].tile);if(saved[i].sector==sect&&f&&!strcmp(f->kind,"lamp"))sources[n++]=saved[i];}
     source_count=n;memset(sector_generation,0,sizeof(sector_generation));
     if(n){getzsofslope((short)sect,(long)sources[0].x,(long)sources[0].y,&ceiling,&floor);td_light_steps(sources[0].x,sources[0].y,min(floor-32,sources[0].z+512), (short)sect);peak=max(sampled_rgb[0],max(sampled_rgb[1],sampled_rgb[2]));}
-    memcpy(sources,saved,sizeof(sources));source_count=old_count;free(saved);memset(sector_generation,0,sizeof(sector_generation));return peak;
+    memcpy(sources,saved,sizeof(sources));source_count=old_count;free(saved);portal_shade_enabled=old_portal;td_portal_shades();memset(sector_generation,0,sizeof(sector_generation));return peak;
 }
 static void td_verify_lamp_circuits(void)
 {
@@ -2037,7 +2109,7 @@ static void td_verify_card_surfaces(void)
 static void td_verify_sector_spill(void)
 {
     int sect,wi,i,side,found=0,errors=0,broken=0;long x=0,y=0,z=0,cz,fz;double open=0,closed=0,restored=0,rgb[3],incoming[3];
-    unsigned short saved_lift;unsigned long stamp;short saved_flags,other_flags=0;walltype *a,*b;TDSource *e;FILE *f;
+    unsigned long saved_lift,stamp;short saved_flags,other_flags=0;walltype *a,*b;TDSource *e;FILE *f;
     for(i=0;i<source_count;i++)if(td_fixture_family(sources[i].tile)&&!td_fixture(sources[i].tile)){
         broken++;if(sources[i].strength!=0)errors++;
     }
@@ -2058,15 +2130,49 @@ static void td_verify_sector_spill(void)
                 restored=td_exact_factor(e,x,y,z,(short)sect);if(closed!=0)continue;
                 found=1;if(restored!=open)errors++;
                 incoming[0]=open*e->strength*e->color[0];incoming[1]=open*e->strength*e->color[1];incoming[2]=open*e->strength*e->color[2];
-                memcpy(rgb,incoming,sizeof(rgb));td_spill_recover(rgb,incoming,sect,-1);if(rgb[0]<=incoming[0])errors++;
-                memset(rgb,0,sizeof(rgb));memset(incoming,0,sizeof(incoming));td_spill_recover(rgb,incoming,sect,-1);if(rgb[0]||rgb[1]||rgb[2])errors++;
-                td_sector_lights(sect);stamp=sector_radiance[sect];saved_lift=sector_spill_shade[sect];sector_spill_shade[sect]=0;sector_generation[sect]=0;td_sector_lights(sect);if(stamp==sector_radiance[sect])errors++;
-                sector_spill_shade[sect]=saved_lift;sector_generation[sect]=0;td_sector_lights(sect);
-                f=fopen("sector-spill-check.txt","w");if(f){fprintf(f,"source_sector=%d\nreceiver_sector=%d\nportal_wall=%d\nopen=%.12f\nclosed=%.12f\nrestored=%.12f\nshade_recovery=%u\nbroken_sources=%d\nerrors=%d\n",e->sector,sect,wi,open,closed,restored,saved_lift,broken,errors);fclose(f);}
+                memcpy(rgb,incoming,sizeof(rgb));td_spill_recover(rgb,incoming,sect,-1,x,y,z);
+                memset(rgb,0,sizeof(rgb));memset(incoming,0,sizeof(incoming));
+                td_sector_lights(sect);stamp=sector_radiance[sect];saved_lift=sector_spill_shade[sect];sector_spill_shade[sect]=0;td_portal_shades();sector_generation[sect]=0;td_sector_lights(sect);if(stamp==sector_radiance[sect])errors++;
+                sector_spill_shade[sect]=saved_lift;td_portal_shades();sector_generation[sect]=0;td_sector_lights(sect);
+                f=fopen("sector-spill-check.txt","w");if(f){fprintf(f,"source_sector=%d\nreceiver_sector=%d\nportal_wall=%d\nopen=%.12f\nclosed=%.12f\nrestored=%.12f\nshade_recovery=%lu\nbroken_sources=%d\nerrors=%d\n",e->sector,sect,wi,open,closed,restored,saved_lift,broken,errors);fclose(f);}
             }
         }
     }
     if(!found||errors){fputs("Cross-sector spill/solid portal audit failed\n",stderr);exit(3);}td_frame_lights();
+}
+/* Regression for a grid node exactly on a shared edge, plus the actual
+   shaded rows immediately to either side. A source-only test misses this bug. */
+static void td_verify_sector_edge(void)
+{
+    int sect,k,wi,next,i,found=0,errors=0,plane,left=0,right=0,max_gap=0,closed=0;long px,py,z,oldwall=td_render_wall;
+    short flags,other_flags=0;double dx,dy,length,x,y;TDSource *e;walltype *a,*b;FILE *f;
+    td_render_wall=-1;
+    for(sect=0;sect<numsectors&&!found;sect++)for(k=0;k<sector_portal_count[sect]&&!found;k++){
+        wi=sector_portal_walls[sector_portal_first[sect]+k];a=&wall[wi];b=&wall[a->point2];next=a->nextsector;
+        if(sector[sect].ceilingpicnum!=sector[next].ceilingpicnum||sector[sect].floorpicnum!=sector[next].floorpicnum||sector[sect].ceilingz!=sector[next].ceilingz||sector[sect].floorz!=sector[next].floorz)continue;
+        px=(a->x+b->x)/2;py=(a->y+b->y)/2;z=sector[sect].ceilingz+16;
+        for(i=0;i<source_count&&!found;i++){
+            e=&sources[i];if(!e->lamp||e->strength<=0||cansee((long)e->x,(long)e->y,(long)e->z,e->sector,px,py,z,(short)sect))continue;
+            if(!td_light_visible((long)e->x,(long)e->y,(long)e->z,e->sector,px,py,z,(short)sect))continue;
+            flags=a->cstat;a->cstat|=32;if(a->nextwall>=0){other_flags=wall[a->nextwall].cstat;wall[a->nextwall].cstat|=32;}
+            td_update_visibility_geometry();closed=td_light_visible((long)e->x,(long)e->y,(long)e->z,e->sector,px,py,z,(short)sect);
+            a->cstat=flags;if(a->nextwall>=0)wall[a->nextwall].cstat=other_flags;td_update_visibility_geometry();
+            if(closed||!td_light_visible((long)e->x,(long)e->y,(long)e->z,e->sector,px,py,z,(short)sect))errors++;
+            dx=b->x-a->x;dy=b->y-a->y;length=sqrt(dx*dx+dy*dy);if(length<1)continue;
+            found=1;
+            for(plane=-1;plane<=1;plane+=2){
+                z=plane>0?sector[sect].ceilingz+16:sector[sect].floorz-16;
+                x=px-dy/length*2;y=py+dx/length*2;
+                left=max(0,min(31,(plane>0?sector[sect].ceilingshade:sector[sect].floorshade)-td_sample_light(x,y,z,(short)sect,0,0,plane)));
+                x=px+dy/length*2;y=py-dx/length*2;
+                right=max(0,min(31,(plane>0?sector[next].ceilingshade:sector[next].floorshade)-td_sample_light(x,y,z,(short)next,0,0,plane)));
+                max_gap=max(max_gap,abs(left-right));
+            }
+            if(max_gap>1)errors++;
+            f=fopen("sector-edge-check.txt","w");if(f){fprintf(f,"endpoint_alias_cases=1\nendpoint_closed=%d\nmaximum_shade_row_gap=%d\nportal_wall=%d\nerrors=%d\n",closed,max_gap,wi,errors);fclose(f);}
+        }
+    }
+    td_render_wall=oldwall;if(!found||errors){fputs("Open sector edge shading audit failed\n",stderr);exit(3);}td_frame_lights();
 }
 void td_test_light_view(void)
 {
@@ -2077,7 +2183,7 @@ void td_test_light_view(void)
         static int save_loaded;int slot=atoi(getenv("TUINDUKE_TEST_SAVE_SLOT"));
         if(!save_loaded){save_loaded=1;td_verification_ready=1;if(slot<0||slot>9||loadplayer((signed char)slot)!=0){fputs("Verification save load failed\n",stderr);exit(3);}
             td_frame_lights();}
-        if(getenv("TUINDUKE_SECTOR_SPILL_AUDIT"))td_verify_sector_spill();
+        if(getenv("TUINDUKE_SECTOR_SPILL_AUDIT")){td_verify_sector_spill();td_verify_sector_edge();}
         td_verification_ready=1;return;
     }
     if(!getenv("TUINDUKE_LIGHT_TEST")||(td_verifying&&getenv("TUINDUKE_TEST_SPAWN_VIEW"))){if(td_verifying)td_verification_ready=1;return;}

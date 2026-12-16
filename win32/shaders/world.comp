@@ -203,7 +203,7 @@ void quantizeLight(Cmd c,uint sampleId){
  precise dvec3 rgb=dvec3(lightRGB[16u+sampleId*3u],lightRGB[16u+sampleId*3u+1u],lightRGB[16u+sampleId*3u+2u]);
  
  precise double peak=max(rgb.x,max(rgb.y,rgb.z));
- int steps=min(31,int(peak+0.5LF));
+ int steps=min(31,int(floor(peak+0.5LF)));
  
  if(peak<(oldBleed!=0?0.5LF:0.05LF)){owner[a]=uint(steps);owner[a+1u]=0u;owner[a+2u]=0u;owner[a+3u]=0u;return;}
  ivec3 q;
@@ -212,6 +212,7 @@ void quantizeLight(Cmd c,uint sampleId){
   precise dvec3 numerator=rgb*7.0LF;
   precise dvec3 scaled=dvec3(paletteDivide(numerator.x,peak),paletteDivide(numerator.y,peak),paletteDivide(numerator.z,peak))+0.5LF;q=ivec3(scaled);
  }
+ q=clamp(q,ivec3(0),ivec3(7));
  int excess=clamp(int(peak+0.5LF)-ambient,0,31),wash=0;
  if(oldBleed==0&&colored!=0&&bleed>0)wash=(min(15,int(paletteDivide(peak*double(bleed),40.0LF)+0.5LF))*(7-min(q.x,min(q.y,q.z)))+3)/7;
  

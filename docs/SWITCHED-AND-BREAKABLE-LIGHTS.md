@@ -58,7 +58,7 @@ The test calls original switch, effector and damage routines. Both CPU and GPU
 paths passed identical source/spill audits with bloom disabled:
 
 - A real E1L1 switch cycles its linked lamp on/off/on. On-source strength was
-  37.4123 and off-source strength was zero; sampled spill changed from 9.2942 to
+  37.4123 and off-source strength was zero; sampled spill changed from 20.8605 to
   zero, exercising the lighting cache rather than just changing a texture.
 - Native flicker changed fixture strength from 24.3 to zero.
 - All six ceiling and six wall break families become their original broken
@@ -103,16 +103,30 @@ ceiling panel. Direct light already considered neighbouring sectors, but native
 SE3/4/12 controllers also changed the entire receiving sector's ambient shade.
 Ceiling emitters additionally excluded nearby ceiling receivers.
 
-Visible physical lamp light from other sectors now recovers that controlled
-shade difference, weighted by the incoming light's strength and colour. Recovery
-fades to zero with incoming illumination; unlit or occluded receivers get none.
+The first attempt boosted incoming spill but still left a visible line. The
+renderer now feathers the controller-induced shade difference over 512 map units
+on either side of an open portal. Both sides approach the same midpoint at the
+edge. A visibility test to the neighbouring side prevents feathering across
+solid geometry or a closed portal. Authored brightness differences are retained;
+the native gameplay shade arrays and maps are not rewritten.
+
+A separate grid-boundary bug was also involved: native ray traversal excludes
+an intersection exactly at the ray endpoint. A node on a shared edge could
+therefore be inside the receiving sector but incorrectly get zero light from
+the other side. Lighting now accepts the endpoint through either sector only
+when it lies exactly on their shared open edge, with both sloped height ranges
+open at that point. Solid walls and closed doors do not qualify. CPU and GPU
+implement the same integer edge tests.
+
 Ceiling panels also provide a weaker, visibility-tested ceiling fill. This is a
-local fill approximation, not a multi-bounce lighting simulation. Original map
-geometry, gameplay shades, circuit state and broken tiles are unchanged. The
-broken lamp still emits zero; only surviving lamps supply the spill.
+local fill approximation, not a multi-bounce lighting simulation. Circuit state
+and broken tiles are unchanged. The broken lamp still emits zero; surviving
+lamps supply the spill. Shade rounding and colour quantization handle the signed
+ambient correction consistently on the CPU and GPU.
 
 Both CPU and GPU paths use the same calculation and native visibility rules.
-Changes in controlled shade invalidate cached receiver radiance. Light radii,
+Changes in controlled shade, including neighbouring controllers, invalidate
+cached receiver radiance. Only differing open portals need feathering. Light radii,
 field spacing, texture resolution and shadow intersection precision are retained.
 The implementation applies to all maps through fixture/controller metadata;
 there are no bookstore sector IDs or map-specific overrides in the fix.
@@ -121,11 +135,20 @@ there are no bookstore sector IDs or map-specific overrides in the fix.
 isolated runtime. Native probes found the surviving lamp in sector 7 reaching
 the broken panel's sector 8: factor 0.652600428886 with the portal open, zero
 after temporarily blocking it, and the same original value after restoring it.
-CPU/GPU reports matched, broken-source emission stayed zero, and 77,000 GPU
-receiver-node comparisons passed against CPU evaluation. Existing native switch,
+CPU/GPU reports matched, broken-source emission stayed zero, and 83,380 GPU
+receiver-node comparisons passed against CPU evaluation. An additional regression
+checks a node exactly on the bookstore room boundary, blocks/restores that portal,
+and checks the actual floor/ceiling shade rows immediately to each side. The
+maximum difference is one original palette shade row. The earlier source-only
+test did not catch the visible boundary. Existing native switch,
 destruction, Episode 2 loading and 1440p street checks also passed.
 
-For this fixed 2560x1440 TEST12 view, 80-frame medians after 20 warm-up frames
+For the first spill-only attempt in this fixed 2560x1440 TEST12 view, 80-frame
+medians after 20 warm-up frames
 were 8.315 ms/frame with the fix versus 8.058 ms with the previous sector-spill
 behaviour (render: 7.426 versus 7.215 ms). This single comparison indicates a small
 cost, not a speed improvement or a guarantee of 144 FPS throughout the campaign.
+
+After the edge-visibility and portal-shade corrections, the same fixed-view
+check measured 7.517 ms/frame and 6.587 ms/render. These runs happened separately;
+the result is a smoke measurement, not evidence of a controlled speed gain.

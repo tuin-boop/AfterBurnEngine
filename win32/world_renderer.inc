@@ -116,7 +116,7 @@ static void td_world_replay(void)
                 for(int k=0;k<block;k++){
                     i=remaining-1-k;unsigned long index=((u>>((32-w[8]-w[9])&31))&(((1UL<<w[8])-1)<<w[9]))+(v>>((32-w[9])&31));
                     unsigned char texel=world_atlas[w[11]+index],*row;long ambient=world_raw[w[3]+i*2+1],light;u+=du;v+=dv;memcpy(sampled_rgb,world_lights+(w[16]+i/8)*3,24);
-                    light=min(31,td_trunc(max(sampled_rgb[0],max(sampled_rgb[1],sampled_rgb[2]))+0.5));row=(unsigned char *)td_color_lookup(w[17],ambient,max(0,ambient-light));unsigned long color=row[texel];*(dst+i*(long)w[2])=(unsigned char)color;dv=(dv&~255UL)|color;du=(du&~255UL)|((du-1)&255UL);
+                    light=min(31,td_floor_grid(max(sampled_rgb[0],max(sampled_rgb[1],sampled_rgb[2]))+0.5));row=(unsigned char *)td_color_lookup(w[17],ambient,max(0,ambient-light));unsigned long color=row[texel];*(dst+i*(long)w[2])=(unsigned char)color;dv=(dv&~255UL)|color;du=(du&~255UL)|((du-1)&255UL);
                 }remaining-=block;
             }continue;
         }
@@ -126,7 +126,7 @@ static void td_world_replay(void)
             if(w[10]!=3){
                 shade=(long)w[14];if(w[15]){
                     long lightId=w[16]+i/8;memcpy(sampled_rgb,world_lights+lightId*3,sizeof(sampled_rgb));
-                    shade-=min(31,td_trunc(max(sampled_rgb[0],max(sampled_rgb[1],sampled_rgb[2]))+0.5));
+                    shade-=min(31,td_floor_grid(max(sampled_rgb[0],max(sampled_rgb[1],sampled_rgb[2]))+0.5));
                 }
                 shade=max(0,min(numpalookups-1,shade));
                 row=w[15]?(unsigned char *)td_color_lookup(w[17],w[13],shade):(unsigned char *)palookup[w[17]]+(shade<<8);

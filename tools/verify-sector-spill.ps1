@@ -15,9 +15,15 @@ try {
   Copy-Item (Join-Path $runtime 'sector-spill-check.txt') $report -Force
   $text=Get-Content $report -Raw
   if($text -notmatch 'errors=0' -or $text -notmatch 'closed=0\.000000000000'){throw "Cross-sector spill failed on renderer $device"}
-  Write-Output "Passed native open/closed/restored portal and broken-source checks on renderer $device"
+  $edge=Join-Path $taskRoot "build/verification/$name-edge-check.txt"
+  Copy-Item (Join-Path $runtime 'sector-edge-check.txt') $edge -Force
+  if((Get-Content $edge -Raw) -notmatch 'errors=0'){throw "Rendered sector edge failed on renderer $device"}
+  Write-Output "Passed native portal, exact-edge visibility, shade continuity and broken-source checks on renderer $device"
  }
  $cpu=Get-Content (Join-Path $taskRoot 'build/verification/sector-spill-0-check.txt') -Raw
  $gpu=Get-Content (Join-Path $taskRoot 'build/verification/sector-spill-2-check.txt') -Raw
  if($cpu -ne $gpu){throw 'CPU and GPU portal audits differ'}
+ $cpu=Get-Content (Join-Path $taskRoot 'build/verification/sector-spill-0-edge-check.txt') -Raw
+ $gpu=Get-Content (Join-Path $taskRoot 'build/verification/sector-spill-2-edge-check.txt') -Raw
+ if($cpu -ne $gpu){throw 'CPU and GPU edge-shading audits differ'}
 } finally {foreach($v in $variables){[Environment]::SetEnvironmentVariable($v,$saved[$v],'Process')}}

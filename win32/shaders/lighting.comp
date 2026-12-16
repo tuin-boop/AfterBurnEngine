@@ -60,8 +60,16 @@ bool witnessBlocked(ivec3 a,ivec3 b,int offset) {
     }
     return false;
 }
+int endpointPortal(ivec3 p,int sector,int index){
+    Wall a=walls[index],b=walls[a.point.z];int next=a.point.w;if(next<0||(a.flags.x&32)!=0)return -1;
+    if(any(lessThan(p.xy,min(a.point.xy,b.point.xy)))||any(greaterThan(p.xy,max(a.point.xy,b.point.xy))))return -1;
+    if(int64_t(p.x-a.point.x)*int64_t(b.point.y-a.point.y)!=int64_t(p.y-a.point.y)*int64_t(b.point.x-a.point.x))return -1;
+    ivec2 height=slopeHeights(sector,p.xy);if(p.z<=height.x||p.z>=height.y)return -1;
+    height=slopeHeights(next,p.xy);if(p.z<=height.x||p.z>=height.y)return -1;
+    return next;
+}
 int visible(ivec3 a,int first,ivec3 b,int target) {
-    if(a.xy==b.xy)return first==target?1:0;
+    if(a.xy==b.xy){if(first==target)return 1;Sector s=sectors[target];for(int wi=s.walls.x;wi<s.walls.x+s.walls.y;wi++)if(endpointPortal(b,target,wi)==first)return 1;return 0;}
     ivec3 delta=b-a;int queue[64];queue[0]=first;int count=1;
     for(int head=0;head<count;head++){
         int current=queue[head];Sector s=sectors[current];
@@ -81,7 +89,36 @@ int visible(ivec3 a,int first,ivec3 b,int target) {
         }
     }
     for(int i=0;i<count;i++)if(queue[i]==target)return 1;
-    return 0;
+    Sector end=sectors[target];for(int wi=end.walls.x;wi<end.walls.x+end.walls.y;wi++){
+        int next=endpointPortal(b,target,wi);if(next<0)continue;for(int i=0;i<count;i++)if(queue[i]==next)return 1;
+    }return 0;
+}
+bool portalInside(ivec2 p,int sector){
+    Sector s=sectors[sector];uint count=0u;
+    for(int i=s.walls.x;i<s.walls.x+s.walls.y;i++){
+        Wall w=walls[i];ivec2 b=walls[w.point.z].point.xy;int y1=w.point.y-p.y,y2=b.y-p.y;
+        if((y1^y2)<0){int x1=w.point.x-p.x,x2=b.x-p.x;if((x1^x2)>=0)count^=uint(x1);else count^=(uint(x1)*uint(y2)-uint(x2)*uint(y1))^uint(y2);}
+    }return (count>>31u)!=0u;
+}
+int spillPlane(int bits,double nz){int ceiling=bits&255,floor=(bits>>8)&255;return nz>0.0LF?ceiling:(nz<0.0LF?floor:max(ceiling,floor));}
+double portalShade(dvec3 point,int sector,double nz,out bool good){
+    int offset=candidates[sector],start=offset+1+candidates[offset],own=spillPlane(sectors[sector].extra.w,nz);good=true;
+    precise double best=512.0LF*512.0LF,result=0.0LF;
+    for(int i=0;i<candidates[start];i++){
+        Wall a=walls[candidates[start+1+i]],b=walls[a.point.z];int next=a.point.w;
+        int difference=own-spillPlane(sectors[next].extra.w,nz);if(difference==0)continue;
+        precise double dx=double(b.point.x-a.point.x),dy=double(b.point.y-a.point.y),length=dx*dx+dy*dy;if(length<1.0LF)continue;
+        precise double t=clamp(((point.x-double(a.point.x))*dx+(point.y-double(a.point.y))*dy)/length,0.0LF,1.0LF);
+        precise double px=double(a.point.x)+t*dx,py=double(a.point.y)+t*dy;
+        precise double d2=(point.x-px)*(point.x-px)+(point.y-py)*(point.y-py);if(d2>=best)continue;
+        ivec2 target=ivec2(px,py);if(abs(dx)>=abs(dy))target.y+=dx>0.0LF?-2:2;else target.x+=dy>0.0LF?2:-2;
+        if(!portalInside(target,next))continue;
+        ivec2 height=slopeHeights(next,target);if(point.z<=double(height.x)||point.z>=double(height.y))continue;
+        int v=visible(ivec3(point),sector,ivec3(target,int(point.z)),next);if(v<0){good=false;return 0.0LF;}if(v==0)continue;
+        precise double weight=1.0LF-sqrt(d2)/512.0LF;weight=0.5LF*weight*weight*(3.0LF-2.0LF*weight);
+        result=double(difference)*weight;best=d2;
+    }
+    return result;
 }
 void main() {
     uint id=gl_GlobalInvocationID.x;if(cacheClear!=0){if(id<262144u)nextFactors[id].meta=uvec4(0);return;}if(id>=uint(requestCount))return;
@@ -121,12 +158,16 @@ void main() {
         if(t<=0.0LF)continue;
         t*=e.normal.w*facing*double(intensity)/100.0LF;
         rgb.x+=t*e.color.x;rgb.y+=t*e.color.y;rgb.z+=t*e.color.z;
-        if(sectors[sector].extra.w!=0&&e.color.w>0.0LF&&int(e.meta.x)!=sector){incoming.x+=t*e.color.x;incoming.y+=t*e.color.y;incoming.z+=t*e.color.z;}
+        if((sectors[sector].extra.w&65536)==0&&sectors[sector].extra.w!=0&&e.color.w>0.0LF&&int(e.meta.x)!=sector){incoming.x+=t*e.color.x;incoming.y+=t*e.color.y;incoming.z+=t*e.color.z;}
     }
     int shadeBits=sectors[sector].extra.w;
-    if(oldBleed==0&&shadeBits!=0){
+    if(oldBleed==0&&(shadeBits&65536)!=0){
+        bool good;precise double correction=portalShade(r.position.xyz,sector,r.normal.z,good);
+        if(!good){results[id]=dvec4(0.0LF,0.0LF,0.0LF,-1.0LF);return;}
+        rgb.x+=correction;rgb.y+=correction;rgb.z+=correction;
+    }else if(oldBleed==0&&shadeBits!=0){
         precise double peak=max(incoming.x,max(incoming.y,incoming.z));
-        if(peak>0.0LF){precise double lift=r.normal.z>0.0LF?double(shadeBits&255):(r.normal.z<0.0LF?double(shadeBits>>8):double(max(shadeBits&255,shadeBits>>8)));precise double scale=lift/max(4.0LF,peak);rgb.x+=incoming.x*scale;rgb.y+=incoming.y*scale;rgb.z+=incoming.z*scale;}
+        if(peak>0.0LF){precise double lift=double(spillPlane(shadeBits,r.normal.z));precise double scale=lift/max(4.0LF,peak);rgb.x+=incoming.x*scale;rgb.y+=incoming.y*scale;rgb.z+=incoming.z*scale;}
     }
     results[id]=dvec4(rgb,1.0LF);
 }
