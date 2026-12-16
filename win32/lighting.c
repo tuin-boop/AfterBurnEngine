@@ -667,6 +667,16 @@ static int td_authored_plane(unsigned long shade,double nz)
     int ceiling=(shade>>17)&31,floor=(shade>>22)&31;
     return nz>0?ceiling:(nz<0?floor:max(ceiling,floor));
 }
+/* Controller deltas have different authored origins in different rooms.
+   They may smooth a real shade step, but cannot create one from equal shades
+   or turn a currently darker neighbour into an invented light source. */
+static int td_controlled_difference(unsigned long own,unsigned long other,double nz)
+{
+    int change=td_spill_plane(own,nz)-td_spill_plane(other,nz);
+    int actual=td_authored_plane(own,nz)-td_authored_plane(other,nz);
+    if(!change||!actual||((change<0)!=(actual<0)))return 0;
+    return actual>0?min(change,actual):max(change,actual);
+}
 static void td_portal_shades(void)
 {
     int sect,wi,next,pool=0,authored,wj,target,j,duplicate,plane,difference;unsigned long entry;unsigned long stamp;walltype *a;
@@ -700,7 +710,7 @@ static void td_portal_shades(void)
         for(j=0;j<sector_portal_count[sect];j++){
             entry=sector_portal_walls[sector_portal_first[sect]+j];target=wall[entry&65535].nextsector;authored=(entry&65536)!=0;
             for(plane=-1;plane<=1;plane++){
-                difference=authored?td_authored_plane(sector_spill_shade[sect],plane)-td_authored_plane(sector_spill_shade[target],plane):td_spill_plane(sector_spill_shade[sect],plane)-td_spill_plane(sector_spill_shade[target],plane);
+                difference=authored?td_authored_plane(sector_spill_shade[sect],plane)-td_authored_plane(sector_spill_shade[target],plane):td_controlled_difference(sector_spill_shade[sect],sector_spill_shade[target],plane);
                 if(authored?difference>0:difference!=0)sector_portal_planes[sect]|=plane>0?1:(plane<0?2:4);
             }
         }
@@ -713,13 +723,13 @@ static void td_portal_shades(void)
    including through an intervening open sector. Geometry still blocks it. */
 static double td_portal_shade(double x,double y,double z,int sect,double nz)
 {
-    int i,next,own=td_spill_plane(sector_spill_shade[sect],nz),difference,authored;unsigned long entry;walltype *a,*b;
+    int i,next,difference,authored;unsigned long entry;walltype *a,*b;
     double dx,dy,length,t,px,py,d2,best=1536.0*1536.0,result=0,weight,radius;long tx,ty,cz,fz;
     if(!(sector_portal_planes[sect]&(nz>0?1:(nz<0?2:4))))return 0;
     for(i=0;i<sector_portal_count[sect];i++){
         entry=sector_portal_walls[sector_portal_first[sect]+i];authored=(entry&65536)!=0;
         a=&wall[entry&65535];b=&wall[a->point2];next=a->nextsector;
-        difference=authored?td_authored_plane(sector_spill_shade[sect],nz)-td_authored_plane(sector_spill_shade[next],nz):own-td_spill_plane(sector_spill_shade[next],nz);
+        difference=authored?td_authored_plane(sector_spill_shade[sect],nz)-td_authored_plane(sector_spill_shade[next],nz):td_controlled_difference(sector_spill_shade[sect],sector_spill_shade[next],nz);
         if(!difference||(authored&&difference<0))continue;radius=authored?1536.0:512.0;
         dx=b->x-a->x;dy=b->y-a->y;length=dx*dx+dy*dy;if(length<1)continue;
         t=max(0.0,min(1.0,((x-a->x)*dx+(y-a->y)*dy)/length));px=a->x+t*dx;py=a->y+t*dy;
@@ -1877,8 +1887,49 @@ void td_bake_level_lights(void)
     td_bake_level_impl();
 #endif
 }
+/* Verification-only source attribution for a floor pixel in the current view.
+   No sources or map geometry are altered; normal gameplay does not call it. */
+static void td_trace_light_pixel(void)
+{
+    const char *scan=getenv("TUINDUKE_TRACE_LIGHT_PIXEL");FILE *f;int sx,sy,used,sect,picked,i,next,authored;long cz,fz,tx,ty;unsigned long entry;
+    double rx,ry,dz,t,best,x=0,y=0,z=0,dx,dy,d2,distance,facing,energy,rgb[3],weight,length,px,py,u,lift,best_portal;walltype *a,*b;TDSource *e;
+    if(!td_verifying||!scan)return;f=fopen("light-probe.csv","w");if(!f)return;
+    fprintf(f,"kind,pixel_x,pixel_y,sector,id,tile,target,x,y,z,r,g,b,value\n");
+    fprintf(f,"camera,0,0,%d,-1,-1,-1,%ld,%ld,%ld,0,0,0,%ld\n",ps[0].cursectnum,globalposx,globalposy,globalposz,globalang);
+    while(sscanf(scan,"%d,%d%n",&sx,&sy,&used)==2){
+        scan+=used;if(*scan==';')scan++;td_ray(sx,&rx,&ry);dz=(sy-globalhoriz)*(viewingrange/65536.0)*8192.0/xdimenscale;picked=-1;best=1e30;
+        if(dz>0)for(sect=0;sect<numsectors;sect++){
+            if(sector[sect].floorstat&3)continue;t=(sector[sect].floorz-globalposz)/dz;if(t<=0||t>=best)continue;
+            px=globalposx+rx*t;py=globalposy+ry*t;if(!inside(td_trunc(px),td_trunc(py),(short)sect))continue;
+            if(!td_light_visible(globalposx,globalposy,globalposz,ps[0].cursectnum,td_trunc(px),td_trunc(py),sector[sect].floorz-16,(short)sect))continue;
+            picked=sect;best=t;x=px;y=py;z=sector[sect].floorz-16;
+        }
+        if(picked<0)continue;sect=picked;td_direct_rgb(x,y,z,(short)sect,0,0,-1,rgb,0);
+        fprintf(f,"exact,%d,%d,%d,-1,%d,-1,%.3f,%.3f,%.3f,%.8f,%.8f,%.8f,%d\n",sx,sy,sect,sector[sect].floorpicnum,x,y,z,rgb[0],rgb[1],rgb[2],sector[sect].floorshade);
+        td_sample_light(x,y,z,(short)sect,0,0,-1);fprintf(f,"field,%d,%d,%d,-1,-1,-1,%.3f,%.3f,%.3f,%.8f,%.8f,%.8f,0\n",sx,sy,sect,x,y,z,sampled_rgb[0],sampled_rgb[1],sampled_rgb[2]);
+        for(i=0;i<source_count;i++){
+            e=&sources[i];if(e->strength<=0)continue;dx=x-e->x;dy=y-e->y;dz=(z-e->z)/16.0;d2=dx*dx+dy*dy+dz*dz;distance=max(1.0,sqrt(d2));if(dz<=0)continue;
+            facing=test_old_bleed?dz/distance:0.40+0.60*dz/distance;energy=td_exact_factor(e,x,y,z,(short)sect)*e->strength*facing*td_light_intensity/100.0;
+            if(energy<0.00001)continue;fprintf(f,"source,%d,%d,%d,%d,%d,%d,%.3f,%.3f,%.3f,%.8f,%.8f,%.8f,%.8f\n",sx,sy,sect,i,e->tile,e->sector,e->x,e->y,e->z,energy*e->color[0],energy*e->color[1],energy*e->color[2],energy);
+        }
+        best_portal=1536.0*1536.0;
+        for(i=0;i<sector_portal_count[sect];i++){
+            entry=sector_portal_walls[sector_portal_first[sect]+i];authored=(entry&65536)!=0;a=&wall[entry&65535];b=&wall[a->point2];next=a->nextsector;
+            lift=authored?td_authored_plane(sector_spill_shade[sect],-1)-td_authored_plane(sector_spill_shade[next],-1):td_controlled_difference(sector_spill_shade[sect],sector_spill_shade[next],-1);
+            if(!lift||(authored&&lift<0))continue;dx=b->x-a->x;dy=b->y-a->y;length=dx*dx+dy*dy;if(length<1)continue;
+            u=max(0.0,min(1.0,((x-a->x)*dx+(y-a->y)*dy)/length));px=a->x+u*dx;py=a->y+u*dy;d2=(x-px)*(x-px)+(y-py)*(y-py);
+            distance=authored?1536.0:512.0;if(d2>=distance*distance||d2>=best_portal)continue;tx=td_trunc(px);ty=td_trunc(py);if(fabs(dx)>=fabs(dy))ty+=dx>0?-2:2;else tx+=dy>0?2:-2;
+            if(!inside(tx,ty,(short)next))continue;getzsofslope((short)next,tx,ty,&cz,&fz);if(z<=cz||z>=fz)continue;
+            if(!td_light_visible(td_trunc(x),td_trunc(y),td_trunc(z),(short)sect,tx,ty,td_trunc(z),(short)next))continue;
+            weight=1.0-sqrt(d2)/distance;weight=(authored?1.0:0.5)*weight*weight*(3.0-2.0*weight);best_portal=d2;
+            fprintf(f,"portal_selected,%d,%d,%d,%lu,-1,%d,%ld,%ld,%.3f,%d,%d,%.8f,%.8f\n",sx,sy,sect,entry&65535,next,tx,ty,z,sector[sect].floorshade,sector[next].floorshade,lift,lift*weight);
+        }
+        if(!*scan)break;
+    }fclose(f);
+}
 void td_light_batch_report(void)
 {
+    td_trace_light_pixel();
     printf("Outdoor aperture light: sources=%d skipped=%d portal_overflow=%lu\n",sky_source_count,sky_source_skipped,portal_link_overflow);
     printf("Lamp visuals: enabled=%d sources=%d paired_panels=%lu source_overflow=%lu\n",lamp_visuals,source_count,lamp_pairs,lamp_source_overflow);
 #ifdef TD_LIGHTING_MODERN
@@ -2327,6 +2378,25 @@ static void td_verify_authored_light(void)
     f=fopen("authored-light-check.txt","w");if(f){fprintf(f,"dark_material_lift=1\nzero_light_unchanged=1\npainted_shadow_open=%.8f\npainted_shadow_closed=%.8f\npainted_shadow_restored=%.8f\nindirect_room_cases=%d\nindirect_near=%.8f\nindirect_far=%.8f\nsky_apertures=%d\nraised_window_apertures=%d\nsky_sources_skipped=%d\nerrors=%d\n",open,closed,restored,indirect,near_fill,far_fill,apertures,windows,sky_source_skipped,errors);fclose(f);}
     if(errors){fputs("Authored-shadow/aperture light audit failed\n",stderr);exit(3);}td_frame_lights();
 }
+static void td_verify_controlled_spill(void)
+{
+    int sect,wi,next,plane,actual,change,value,equal=0,opposite=0,checked=0,errors=0;unsigned long own,other;FILE *f;
+    for(sect=0;sect<numsectors;sect++){
+        own=sector_spill_shade[sect];if(!(own&65536)||(own&134217728UL))continue;
+        for(wi=sector[sect].wallptr;wi<sector[sect].wallptr+sector[sect].wallnum;wi++){
+            next=wall[wi].nextsector;if(next<0||(wall[wi].cstat&32))continue;other=sector_spill_shade[next];if(!(other&65536)||(other&134217728UL))continue;
+            for(plane=-1;plane<=1;plane++){
+                actual=td_authored_plane(own,plane)-td_authored_plane(other,plane);change=td_spill_plane(own,plane)-td_spill_plane(other,plane);value=td_controlled_difference(own,other,plane);checked++;
+                if(!actual&&change){equal++;if(value)errors++;}
+                if(actual&&change&&((actual<0)!=(change<0))){opposite++;if(value)errors++;}
+                if(abs(value)>abs(actual)||(value&&((value<0)!=(actual<0))))errors++;
+            }
+        }
+    }
+    if(!equal)errors++;
+    f=fopen("controlled-spill-check.txt","w");if(f){fprintf(f,"checked_native_pairs=%d\nequal_brightness_different_origins=%d\nopposed_changes=%d\nerrors=%d\n",checked,equal,opposite,errors);fclose(f);}
+    if(errors){fputs("Controlled shade spill provenance failed\n",stderr);exit(3);}
+}
 void td_test_light_view(void)
 {
     /* A deterministic real-map camera for A/B regression captures only. */
@@ -2338,6 +2408,7 @@ void td_test_light_view(void)
             td_frame_lights();}
         if(getenv("TUINDUKE_SECTOR_SPILL_AUDIT")){td_verify_sector_spill();td_verify_sector_edge();}
         if(getenv("TUINDUKE_AUTHORED_LIGHT_AUDIT"))td_verify_authored_light();
+        if(getenv("TUINDUKE_CONTROLLED_SPILL_AUDIT"))td_verify_controlled_spill();
         td_verification_ready=1;return;
     }
     if(!getenv("TUINDUKE_LIGHT_TEST")||(td_verifying&&getenv("TUINDUKE_TEST_SPAWN_VIEW"))){if(td_verifying)td_verification_ready=1;return;}

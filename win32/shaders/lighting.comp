@@ -110,7 +110,9 @@ double portalShade(dvec3 point,int sector,double nz,out bool good){
         int selfBits=sectors[sector].extra.w,nextBits=sectors[next].extra.w;
         int ownNative=nz>0.0LF?((selfBits>>17)&31):(nz<0.0LF?((selfBits>>22)&31):max((selfBits>>17)&31,(selfBits>>22)&31));
         int nextNative=nz>0.0LF?((nextBits>>17)&31):(nz<0.0LF?((nextBits>>22)&31):max((nextBits>>17)&31,(nextBits>>22)&31));
-        int difference=authored?ownNative-nextNative:own-spillPlane(nextBits,nz);if(difference==0||(authored&&difference<0))continue;
+        int difference=authored?ownNative-nextNative:own-spillPlane(nextBits,nz);
+        if(!authored){int actual=ownNative-nextNative;if(difference==0||actual==0||((difference<0)!=(actual<0)))continue;difference=actual>0?min(difference,actual):max(difference,actual);}
+        if(difference==0||(authored&&difference<0))continue;
         precise double radius=authored?1536.0LF:512.0LF;
         precise double dx=double(b.point.x-a.point.x),dy=double(b.point.y-a.point.y),length=dx*dx+dy*dy;if(length<1.0LF)continue;
         precise double t=clamp(((point.x-double(a.point.x))*dx+(point.y-double(a.point.y))*dy)/length,0.0LF,1.0LF);

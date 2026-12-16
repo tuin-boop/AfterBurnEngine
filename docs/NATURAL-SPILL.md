@@ -60,3 +60,31 @@ not establish a general speed gain or a campaign-wide 144 FPS guarantee.
 
 The final clean run measured 7.654 ms/frame, 6.798 ms/render and 1.737 ms GPU
 world time. Its log confirms zero verification-node audits during profiling.
+
+## Controller origins and unexplained light
+
+TEST14 exposed an artificial bright patch on the lobby carpet. Both connected
+floor areas currently had shade 15, but their controllers used different authored
+bright baselines. Comparing only the controller-relative deltas produced a
+27-step difference and an 8.475-unit ambient contribution where no current
+brightness difference existed. Actual ceiling-lamp illumination was only 0.582.
+
+Controlled transitions now require the controller change and the current native
+shade difference to agree in direction. Their magnitude is limited to that real
+shade difference. Equal current brightness cannot generate a controlled spill,
+and a darker neighbour cannot become an invented source. Authored ambient
+transport, sky light and real emitters retain their existing calculations.
+
+`tools/verify-controlled-spill.ps1` uses local TEST14 in slot 0. It checks native
+controller comparisons, captures source attribution for a floor pixel and
+compares CPU/GPU indexed images, presented images and frame hashes. In this save,
+1,050 plane comparisons included 152 equal-brightness cases with different
+controller origins and 30 changes opposing the current brightness difference.
+All passed, alongside 22,852 GPU receiver comparisons. At the reported carpet
+patch the false contribution became zero; the real lamp contribution stayed
+0.582 and interpolated illumination became 0.585.
+
+The verification-only `TUINDUKE_TRACE_LIGHT_PIXEL` accepts a floor pixel such as
+`180,590` and writes `light-probe.csv` after capture. Rows distinguish exact and
+interpolated illumination, individual emitter contributions and selected portal
+contributions. It does not change sources or map geometry.
