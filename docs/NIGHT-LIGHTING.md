@@ -1,0 +1,54 @@
+# Night outdoor lighting
+
+F10 → Video/HUD → **Night outdoors** enables darker outdoor ambient lighting in
+Episodes 1 and 3. **Night darkness** adjusts it from 0 to 100% in steps of 5.
+The default is ON at 75%. Both controls are saved in the INI's Lighting section
+as `NightOutdoors` and `NightDarkness`.
+
+OFF or 0% preserves the previous outdoor brightness. Episodes 2 and 4 retain
+their existing lighting. The option operates with enhanced texture lighting;
+the classic lighting-disabled comparison keeps native shading.
+
+The adjustment blends unlit outdoor surface shades toward palette shade 24.
+Areas already darker than that retain their authored shade. Lamp, sign, fire
+and other emitter strengths remain unchanged, so their light can still brighten
+the darker surroundings. Native sky panels, including their panorama offsets,
+retain their original artwork brightness. It is not a dark screen overlay.
+
+Sky illumination entering outdoor/indoor apertures also becomes dimmer. Its
+colour and existing wall/portal occlusion remain in use. Authored ambient spill
+uses the adjusted outdoor brightness, preventing a darkened street from still
+acting as an artificially bright source for a neighbouring room. Roofed room
+base shades remain unchanged; their received outdoor spill can change.
+
+Outdoor areas include native parallax-sky sectors and connected, very high
+ceiling continuations. The latter require at least 65,536 units of vertical
+clearance and a ceiling no more than 32,768 units below the adjoining exterior.
+This covers map tricks such as E1L1's rear cinema area without flooding normal
+roofed rooms. Classification is cached per level; no map or save geometry is
+rewritten. Unusual custom-map constructions may need separate classification.
+
+Lighting sample spacing, shadow precision, source limits and texture/voxel
+detail are unchanged. No fullscreen pass, audio or extra particles are added.
+
+## Verification tools
+
+`tools/verify-night-lighting.ps1` checks native shade monotonicity and OFF rules,
+compares CPU/GPU captures and frame hashes, compares 0% with OFF, and compares
+Episode 2 ON/OFF. It renders local TEST3 in slot 2 and the Episode 3/2 starts.
+Native Video/HUD verification additionally exercises the new toggle, all slider
+steps, endpoint clamping and menu navigation.
+
+`tools/audit-night-areas.py` inventories local Episode 1/3 maps without modifying
+the archive. The bundled-map inventory covers 19 maps, with 638 sky sectors and
+21 high-ceiling exterior candidates. This inventory is not a manual visual
+inspection of every outdoor view.
+
+The native audits and renderer comparisons passed. E1L1 classified 38 sky and
+four high-ceiling exterior sectors, with 40 floor shades adjusted at 75%.
+E3L1 classified 38 sky and four high-ceiling exterior sectors, adjusting 30
+floor shades. OFF/0% and Episode 2 ON/OFF captures and frame hashes matched
+exactly, as did Episode 1 CPU/GPU output. OFF also matched the pre-change
+Episode 1 indexed and presented images. Final menu and TEST16 checks passed;
+the stairwell lamp's measured contribution to the rear exterior stayed exactly
+5.72095477 while the outdoor base became darker.

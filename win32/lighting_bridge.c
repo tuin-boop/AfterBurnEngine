@@ -5,6 +5,7 @@
 #include "duke3d.h"
 #include "lighting_bridge.h"
 FILE *tdms_stdout,*tdms_stderr;
+int __cdecl tdms_episode(void){return ud.volume_number;}
 FILE *__cdecl tdms_fopen(const char *p,const char *m){return fopen(p,m);}
 int __cdecl tdms_fclose(FILE *f){return fclose(f);}
 char *__cdecl tdms_fgets(char *p,int n,FILE *f){return fgets(p,n,f);}

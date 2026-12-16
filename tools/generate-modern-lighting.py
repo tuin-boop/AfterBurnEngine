@@ -16,7 +16,7 @@ owned=[
  ('unsigned long','td_color_cache_hits,td_color_cache_misses'),('int','td_reference_lighting'),
  ('int','td_lighting_enabled=1'),('int','td_color_lighting=1'),('int','td_room_contrast=8'),
  ('long','td_lighting_clock'),('long','td_render_wall=-1,td_render_sector=-1,td_render_ceiling')]
-variables.extend(['td_flashlight_enabled','ydimen'])
+variables.extend(['td_flashlight_enabled','ydimen','td_night_lighting','td_night_darkness','pskyoff'])
 declarations=[]
 for kind,names in owned:
     pattern=re.escape(kind)+r'\s+'+re.escape(names).replace(',',r'\s*,\s*')+r'\s*;'

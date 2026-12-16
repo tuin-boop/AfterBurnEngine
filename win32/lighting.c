@@ -20,6 +20,41 @@ typedef struct {int ready;double color[3],strength;} TDSkyLight;
 static TDSkyLight sky_lights[MAXTILES];
 static int sky_source_count,sky_source_skipped;
 static int sky_source_portal[TD_SOURCES];
+static unsigned char night_outdoor[MAXSECTORS];
+static unsigned char night_sky_tiles[MAXTILES];
+static int night_ready,night_episode;
+static void td_night_areas(void)
+{
+    int i,j,tile,wi,next,changed;
+#ifdef TD_LIGHTING_MODERN
+    night_episode=tdms_episode();
+#else
+    night_episode=ud.volume_number;
+#endif
+    if(night_ready)return;night_ready=1;memset(night_outdoor,0,sizeof(night_outdoor));memset(night_sky_tiles,0,sizeof(night_sky_tiles));
+    for(i=0;i<numsectors;i++)if(sector[i].ceilingstat&1){night_outdoor[i]=1;
+        for(j=0;j<MAXPSKYTILES;j++){tile=sector[i].ceilingpicnum+pskyoff[j];if(tile>=0&&tile<MAXTILES)night_sky_tiles[tile]=1;}
+    }
+    /* Some streets use a very high solid ceiling adjoining the sky. Include
+       that exposed continuation, but never flood ordinary roofed rooms. */
+    do {changed=0;for(i=0;i<numsectors;i++)if(night_outdoor[i])
+        for(wi=sector[i].wallptr;wi<sector[i].wallptr+sector[i].wallnum;wi++){
+            next=wall[wi].nextsector;if(next<0||night_outdoor[next]||(wall[wi].cstat&32))continue;
+            if(max(sector[i].ceilingz,sector[next].ceilingz)>=min(sector[i].floorz,sector[next].floorz))continue;
+            if(sector[next].floorz-sector[next].ceilingz<65536L||sector[next].ceilingz>sector[i].ceilingz+32768L)continue;
+            night_outdoor[next]=2;changed=1;
+        }
+    }while(changed);
+}
+static double td_night_amount(void)
+{
+    return td_lighting_enabled&&td_night_lighting&&(night_episode==0||night_episode==2)?td_night_darkness/100.0:0;
+}
+static int td_night_shade(int shade,int sect)
+{
+    if(sect<0||sect>=numsectors||!night_outdoor[sect]||shade<0||shade>=24)return shade;
+    return shade+(int)((24-shade)*td_night_amount()+0.5);
+}
 #define TD_SPILL_GAIN (test_old_bleed?1.0:1.35)
 typedef struct {int tile;char name[40],kind[16];double radius,strength;int threshold;double coverage,color[3],center_x,center_y;} TDFixture;
 typedef struct {double x,y,z,radius,strength,nx,ny,nz,color[3],weight,power;short sector;int directional,tile,sprite_index,lamp;unsigned long shape,radiance;} TDSource;
@@ -649,7 +684,7 @@ static void td_lamp_controls(void)
 static unsigned long td_spill_shade(int sect)
 {
     short *c=lamp_circuits[sect];int ceiling,floor;
-    unsigned long authored=((unsigned long)max(0,min(31,sector[sect].ceilingshade))<<17)|((unsigned long)max(0,min(31,sector[sect].floorshade))<<22);
+    unsigned long authored=((unsigned long)max(0,min(31,td_night_shade(sector[sect].ceilingshade,sect)))<<17)|((unsigned long)max(0,min(31,td_night_shade(sector[sect].floorshade,sect)))<<22);
     if(c[0]!=3&&c[0]!=4&&c[0]!=12)return authored_light_enabled?authored|134217728UL|65536UL:0;
     ceiling=c[3];floor=c[2];
     ceiling=min(ceiling,c[1]);floor=min(floor,c[1]);
@@ -792,7 +827,7 @@ static void td_add_source(int tile,short sect,double x,double y,double z,double 
     e->nx=nx;e->ny=ny;e->nz=nz;e->directional=directional;e->tile=tile;
     e->color[0]=r->color[0];e->color[1]=r->color[1];e->color[2]=r->color[2];
 }
-void td_reset_transient_lights(void){memset(bursts,0,sizeof(bursts));lamp_circuits_ready=0;lamp_clock_ready=0;memset(lamp_circuits,0,sizeof(lamp_circuits));memset(lamp_transitions,0,sizeof(lamp_transitions));lamp_visuals=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_LAMP_VISUALS"));sector_spill_enabled=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_SECTOR_SPILL"));portal_shade_enabled=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_PORTAL_SHADE"));authored_light_enabled=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_AUTHORED_LIGHT"));memset(sky_lights,0,sizeof(sky_lights));}
+void td_reset_transient_lights(void){night_ready=0;memset(bursts,0,sizeof(bursts));lamp_circuits_ready=0;lamp_clock_ready=0;memset(lamp_circuits,0,sizeof(lamp_circuits));memset(lamp_transitions,0,sizeof(lamp_transitions));lamp_visuals=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_LAMP_VISUALS"));sector_spill_enabled=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_SECTOR_SPILL"));portal_shade_enabled=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_PORTAL_SHADE"));authored_light_enabled=!(td_verifying&&getenv("TUINDUKE_TEST_LEGACY_AUTHORED_LIGHT"));memset(sky_lights,0,sizeof(sky_lights));}
 int td_transient_count(void){int i,n=0;for(i=0;i<32;i++)if(bursts[i].active)n++;return n;}
 void td_explosion_spawn(int index)
 {
@@ -899,7 +934,9 @@ int td_wall_lights(int wi,int sect)
 }
 long td_ambient_shade(long shade,int tile,int sect)
 {
-    if(shade<0||sect<0||sect>=numsectors||!td_lights_active()||(sector[sect].ceilingstat&1))return shade;
+    if(shade<0||sect<0||sect>=numsectors||(!td_lights_active()&&td_night_amount()<=0))return shade;
+    if(night_outdoor[sect]&&td_night_amount()>0&&!td_fixture(tile)&&!((sector[sect].ceilingstat&1)&&tile>=0&&tile<MAXTILES&&night_sky_tiles[tile]))return td_night_shade(shade,sect);
+    if(sector[sect].ceilingstat&1)return shade;
     if(td_fixture(tile)){
         TDFixture *f=td_fixture(tile);double power=td_lamp_power(tile,sect,shade,0);
         if(!strcmp(f->kind,"control"))return shade;
@@ -970,7 +1007,7 @@ static void td_add_sky_lights(void)
                 getzsofslope((short)sect,(long)x,(long)y,&cz,&fz);getzsofslope((short)next,(long)(a->x+dx*t),(long)(a->y+dy*t),&ncz,&nfz);
                 top=max(cz,ncz);bottom=min(fz,nfz);if(bottom-top<256)continue;
                 if(source_count>=TD_SOURCES-32||sky_source_count>=64){sky_source_skipped++;continue;}
-                power=max(0.1,min(1.0,(32.0-max(0,sector[sect].floorshade))/32.0));
+                power=max(0.1,min(1.0,(32.0-max(0,td_night_shade(sector[sect].floorshade,sect)))/32.0))*(1.0-0.8*td_night_amount());
                 e=&sources[source_count++];memset(e,0,sizeof(*e));e->x=x;e->y=y;e->z=top+(bottom-top)*0.35;
                 e->sector=(short)sect;e->sprite_index=-1;e->tile=-3;e->radius=4096.0*td_light_bleed/100.0;
                 e->strength=sky->strength*power/n;e->power=power;e->weight=1.0/n;e->directional=1;e->nx=-nx;e->ny=-ny;
@@ -986,7 +1023,7 @@ void td_frame_lights(void)
     td_monsters_tick();
     td_lighting_clock=totalclock;
     td_update_visibility_geometry();
-    if(!loaded)td_load_lights();td_lamp_controls();for(si=0;si<numsectors;si++)sector_spill_shade[si]=sector_spill_enabled?td_spill_shade(si):0;td_portal_shades();source_count=0;lamp_pairs=lamp_source_overflow=0;td_render_wall=-1;td_render_sector=-1;
+    if(!loaded)td_load_lights();td_night_areas();td_lamp_controls();for(si=0;si<numsectors;si++)sector_spill_shade[si]=sector_spill_enabled?td_spill_shade(si):0;td_portal_shades();source_count=0;lamp_pairs=lamp_source_overflow=0;td_render_wall=-1;td_render_sector=-1;
     if(++light_generation==0){memset(sector_generation,0,sizeof(sector_generation));light_generation=1;}
     for(si=0;si<numsectors;si++) {
         s=&sector[si];lx=ly=1e30;hx=hy=-1e30;
@@ -1929,6 +1966,22 @@ static void td_trace_light_pixel(void)
 }
 void td_light_batch_report(void)
 {
+    if(td_verifying&&getenv("TUINDUKE_NIGHT_AUDIT")){
+        int i,s,sky=0,extended=0,inside_count=0,changed=0,errors=0,saved_dark=td_night_darkness,saved_on=td_night_lighting;FILE *f;
+        for(i=0;i<numsectors;i++){
+            if(night_outdoor[i]==1)sky++;else if(night_outdoor[i]==2)extended++;else inside_count++;
+            if(td_night_shade(sector[i].floorshade,i)!=sector[i].floorshade)changed++;
+            for(s=0;s<32;s++){
+                int last=s,k;td_night_lighting=1;
+                for(k=0;k<=100;k+=5){int value;td_night_darkness=k;value=td_night_shade(s,i);
+                    if(value<last||value>max(s,24)||((!night_outdoor[i]||(night_episode!=0&&night_episode!=2)||!k)&&value!=s))errors++;last=value;
+                }
+                td_night_lighting=0;if(td_night_shade(s,i)!=s)errors++;
+            }
+            td_night_darkness=saved_dark;td_night_lighting=saved_on;
+        }
+        f=fopen("night-lighting-check.txt","w");if(f){fprintf(f,"episode=%d\nenabled=%d\ndarkness=%d\nsky_sectors=%d\nhigh_ceiling_exteriors=%d\nroofed_sectors=%d\nchanged_floors=%d\nerrors=%d\n",night_episode+1,saved_on,saved_dark,sky,extended,inside_count,changed,errors);fclose(f);}if(errors)exit(3);
+    }
     td_trace_light_pixel();
     printf("Outdoor aperture light: sources=%d skipped=%d portal_overflow=%lu\n",sky_source_count,sky_source_skipped,portal_link_overflow);
     printf("Lamp visuals: enabled=%d sources=%d paired_panels=%lu source_overflow=%lu\n",lamp_visuals,source_count,lamp_pairs,lamp_source_overflow);
